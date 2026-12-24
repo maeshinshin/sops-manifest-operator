@@ -19,11 +19,14 @@ package controller
 import (
 	"context"
 	"encoding/base64"
+	"slices"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -31,8 +34,9 @@ import (
 )
 
 const (
-	fieldOwner = "sops-manifest-operator"
-	ownerLabel = "sops.maeshin.dev/owner-uid"
+	fieldOwner      = "sops-manifest-operator"
+	ownerLabel      = "sops.maeshin.dev/owner-uid"
+	targetFinalizer = "sops.maeshin.dev/target"
 )
 
 // target is where the manifest goes.
@@ -145,4 +149,57 @@ func (r *SopsManifestReconciler) write(ctx context.Context, sm *sopsv1alpha1.Sop
 	}
 	// u now holds the answer of the server.
 	return r.dropCreateEntry(ctx, u)
+}
+
+// release lets go of an object that is no longer the target: it deletes it, or
+// with Retain takes the label and ownerReference off. Only an object that still
+// carries the UID of sm is touched, and never the one with the UID applied,
+// which is the same object under another apiVersion.
+func (r *SopsManifestReconciler) release(ctx context.Context, sm *sopsv1alpha1.SopsManifest,
+	ref sopsv1alpha1.TargetReference, applied types.UID) error {
+	u := emptyObject(ref)
+	if err := r.Direct.Get(ctx, client.ObjectKeyFromObject(u), u); err != nil {
+		return ignoreGone(err)
+	}
+	if u.GetUID() == applied || u.GetLabels()[ownerLabel] != string(sm.UID) {
+		return nil
+	}
+	if sm.Spec.DeletionPolicy == sopsv1alpha1.DeletionPolicyRetain {
+		return ignoreGone(r.disown(ctx, sm, u, true))
+	}
+	uid, version := u.GetUID(), u.GetResourceVersion()
+	return ignoreGone(r.Direct.Delete(ctx, u, client.Preconditions{UID: &uid, ResourceVersion: &version}))
+}
+
+// disown takes the ownerReference of sm, and with dropLabel its label, off u.
+func (r *SopsManifestReconciler) disown(ctx context.Context, sm *sopsv1alpha1.SopsManifest,
+	u *unstructured.Unstructured, dropLabel bool) error {
+	before := u.DeepCopy()
+	u.SetOwnerReferences(slices.DeleteFunc(u.GetOwnerReferences(),
+		func(o metav1.OwnerReference) bool { return o.UID == sm.UID }))
+	if dropLabel {
+		unstructured.RemoveNestedField(u.Object, "metadata", "labels", ownerLabel)
+	}
+	if equality.Semantic.DeepEqual(before, u) {
+		return nil
+	}
+	return r.Direct.Patch(ctx, u, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+}
+
+// ignoreGone drops the errors that say the object, or its whole kind, is not there.
+func ignoreGone(err error) error {
+	if meta.IsNoMatchError(err) {
+		return nil
+	}
+	return client.IgnoreNotFound(err)
+}
+
+// resourceOf names the resource of ref in a message.
+func (r *SopsManifestReconciler) resourceOf(ref sopsv1alpha1.TargetReference) schema.GroupResource {
+	gvk := schema.FromAPIVersionAndKind(ref.APIVersion, ref.Kind)
+	mapping, err := r.Direct.RESTMapper().RESTMapping(gvk.GroupKind(), gvk.Version)
+	if err != nil {
+		return schema.GroupResource{Group: gvk.Group, Resource: gvk.Kind}
+	}
+	return mapping.Resource.GroupResource()
 }

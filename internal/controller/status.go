@@ -104,9 +104,11 @@ func (r *SopsManifestReconciler) patchStatus(ctx context.Context, sm *sopsv1alph
 	}
 	base := sm.DeepCopy()
 	base.Status = *stored
-	if err := r.Status().Patch(ctx, sm.DeepCopy(), client.MergeFrom(base)); client.IgnoreNotFound(err) != nil {
+	patched := sm.DeepCopy()
+	if err := r.Status().Patch(ctx, patched, client.MergeFrom(base)); client.IgnoreNotFound(err) != nil {
 		return apiFailure(err, sopsManifests, "writing the status of")
 	}
 	*stored = *sm.Status.DeepCopy()
+	sm.ResourceVersion = patched.ResourceVersion
 	return nil
 }

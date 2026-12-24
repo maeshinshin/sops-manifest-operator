@@ -262,3 +262,15 @@ func (c *interfering) Apply(ctx context.Context, obj runtime.ApplyConfiguration,
 	c.interfere()
 	return c.Client.Apply(ctx, obj, opts...)
 }
+
+// sameObject serves example.com/v0 with the objects of v1, as an API server
+// with both versions would.
+type sameObject struct{ client.Client }
+
+func (c *sameObject) Get(ctx context.Context, key client.ObjectKey, obj client.Object,
+	opts ...client.GetOption) error {
+	if u, ok := obj.(*unstructured.Unstructured); ok && u.GetAPIVersion() == "example.com/v0" {
+		u.SetAPIVersion("example.com/v1")
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}

@@ -1,0 +1,206 @@
+/*
+Copyright 2026 maeshinshin.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	sopsv1alpha1 "github.com/maeshinshin/sops-manifest-operator/api/v1alpha1"
+)
+
+var _ = Describe("Release", func() {
+	var f *fixture
+	var cluster string
+	BeforeEach(func() {
+		f = newFixture()
+		cluster = f.ns + "-cw"
+	})
+
+	clusterWidget := func() *unstructured.Unstructured {
+		return object("example.com/v1", "ClusterWidget", "", cluster)
+	}
+	clusterManifest := func() string {
+		return `{"apiVersion":"example.com/v1","kind":"ClusterWidget","metadata":{"name":"` + cluster +
+			`"},"spec":{"hostnames":["one.example.com"]}}`
+	}
+	exists := func(u *unstructured.Unstructured) bool {
+		GinkgoHelper()
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(u), u)
+		if apierrors.IsNotFound(err) {
+			return false
+		}
+		Expect(err).NotTo(HaveOccurred())
+		return true
+	}
+	remove := func(sm *sopsv1alpha1.SopsManifest) {
+		GinkgoHelper()
+		Expect(k8sClient.Delete(ctx, sm)).To(Succeed())
+		_, err := reconcileWith(newReconciler(), sm)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(sm), sm))).To(BeTrue())
+	}
+	manifest := widgetManifest("app", "one.example.com")
+
+	It("gives a namespaced target with Delete an ownerReference and the SopsManifest no finalizer", func() {
+		sm := f.create("w", manifest)
+		apply(sm)
+		Expect(metav1.IsControlledBy(live(widget(f.ns, "app")), sm)).To(BeTrue())
+		Expect(sm.Finalizers).To(BeEmpty())
+	})
+
+	It("holds a finalizer for a cluster-scoped target with Delete and deletes it without the key", func() {
+		sm := f.create("c", clusterManifest())
+		apply(sm)
+		Expect(sm.Finalizers).To(Equal([]string{targetFinalizer}))
+		Expect(sm.Status.Target.Namespace).To(BeEmpty())
+		Expect(live(clusterWidget()).GetOwnerReferences()).To(BeEmpty())
+		f.update(sm, clusterManifest(), func(sm *sopsv1alpha1.SopsManifest) {
+			sm.Spec.Decryption.Age.KeyRef.Name = "absent"
+		})
+		remove(sm)
+		Expect(exists(clusterWidget())).To(BeFalse())
+	})
+
+	It("leaves a cluster-scoped target with Retain and holds no finalizer", func() {
+		sm := f.create("c", clusterManifest(), retain)
+		apply(sm)
+		Expect(sm.Finalizers).To(BeEmpty())
+		remove(sm)
+		Expect(exists(clusterWidget())).To(BeTrue())
+	})
+
+	It("drops the finalizer and the ownerReference on a change to Retain even without the key", func() {
+		c := f.create("c", clusterManifest())
+		apply(c)
+		w := f.create("w", manifest)
+		apply(w)
+		noKey := func(sm *sopsv1alpha1.SopsManifest) {
+			retain(sm)
+			sm.Spec.Decryption.Age.KeyRef.Name = "absent"
+		}
+		f.update(c, clusterManifest(), noKey)
+		refuse(c, sopsv1alpha1.ReasonKeyUnavailable)
+		Expect(c.Finalizers).To(BeEmpty())
+		f.update(w, manifest, noKey)
+		refuse(w, sopsv1alpha1.ReasonKeyUnavailable)
+		Expect(live(widget(f.ns, "app")).GetOwnerReferences()).To(BeEmpty())
+	})
+
+	It("finishes deletion when the cluster-scoped target is already gone", func() {
+		sm := f.create("c", clusterManifest())
+		apply(sm)
+		Expect(k8sClient.Delete(ctx, clusterWidget())).To(Succeed())
+		remove(sm)
+	})
+
+	It("finishes deletion when the CRD of the cluster-scoped target is already gone", func() {
+		sm := f.create("c", clusterManifest())
+		apply(sm)
+		// The kind of the record is one that no CRD serves.
+		sm.Status.Target.Kind = "Vanished"
+		Expect(k8sClient.Status().Update(ctx, sm)).To(Succeed())
+		f.update(sm, `{"apiVersion":"example.com/v1","kind":"Vanished","metadata":{"name":"x"}}`)
+		remove(sm)
+	})
+
+	It("deletes the object the manifest names when the record still names another", func() {
+		sm := f.create("c", clusterManifest())
+		apply(sm)
+		sm.Status.Target.Name = "stale"
+		Expect(k8sClient.Status().Update(ctx, sm)).To(Succeed())
+		remove(sm)
+		Expect(exists(clusterWidget())).To(BeFalse())
+	})
+
+	It("does not delete an object that no longer carries its label", func() {
+		sm := f.create("c", clusterManifest())
+		apply(sm)
+		w := live(clusterWidget())
+		w.SetLabels(nil)
+		Expect(k8sClient.Update(ctx, w)).To(Succeed())
+		remove(sm)
+		Expect(exists(clusterWidget())).To(BeTrue())
+	})
+
+	It("lets go of a SopsManifest whose target it was never allowed to read", func() {
+		sm := f.create("c", clusterManifest())
+		sm.Finalizers = []string{targetFinalizer}
+		Expect(k8sClient.Update(ctx, sm)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, sm)).To(Succeed())
+		r := newReconciler()
+		r.Direct = limitedClient()
+		_, err := reconcileWith(r, sm)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(sm), sm))).To(BeTrue())
+	})
+
+	It("deletes the old target when the target changes", func() {
+		sm := f.create("c", clusterManifest())
+		apply(sm)
+		f.update(sm, manifest)
+		apply(sm)
+		Expect(exists(clusterWidget())).To(BeFalse())
+		Expect(exists(widget(f.ns, "app"))).To(BeTrue())
+		Expect(sm.Status.Target.Kind).To(Equal("Widget"))
+		Expect(sm.Finalizers).To(BeEmpty())
+		f.update(sm, widgetManifest("next", "one.example.com"))
+		apply(sm)
+		Expect(exists(widget(f.ns, "app"))).To(BeFalse())
+		Expect(exists(widget(f.ns, "next"))).To(BeTrue())
+	})
+
+	It("keeps the old target without its label and ownerReference under Retain", func() {
+		sm := f.create("w", manifest, retain)
+		apply(sm)
+		f.update(sm, widgetManifest("next", "one.example.com"))
+		apply(sm)
+		old := live(widget(f.ns, "app"))
+		Expect(old.GetLabels()).NotTo(HaveKey(ownerLabel))
+		Expect(old.GetOwnerReferences()).To(BeEmpty())
+		Expect(sm.Status.Target.Name).To(Equal("next"))
+	})
+
+	It("keeps the old target when the new name conflicts", func() {
+		sm := f.create("w", manifest)
+		apply(sm)
+		taken := widget(f.ns, "taken")
+		Expect(k8sClient.Create(ctx, taken)).To(Succeed())
+		f.update(sm, widgetManifest("taken", "one.example.com"))
+		refuse(sm, sopsv1alpha1.ReasonConflict)
+		Expect(exists(widget(f.ns, "app"))).To(BeTrue())
+		Expect(sm.Status.Target.Name).To(Equal("app"))
+	})
+
+	It("does not release the object it has just applied under another apiVersion", func() {
+		sm := f.create("w", manifest)
+		apply(sm)
+		// The record names the same object in another version of its API.
+		sm.Status.Target.APIVersion = "example.com/v0"
+		Expect(k8sClient.Status().Update(ctx, sm)).To(Succeed())
+		before := live(widget(f.ns, "app")).GetUID()
+		r := newReconciler()
+		r.Direct = &sameObject{Client: k8sClient}
+		_, err := reconcileWith(r, sm)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(live(widget(f.ns, "app")).GetUID()).To(Equal(before))
+	})
+})

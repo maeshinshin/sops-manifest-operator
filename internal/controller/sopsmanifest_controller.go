@@ -29,6 +29,7 @@ import (
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	sopsv1alpha1 "github.com/maeshinshin/sops-manifest-operator/api/v1alpha1"
 	"github.com/maeshinshin/sops-manifest-operator/internal/decryption"
@@ -61,7 +62,12 @@ func (r *SopsManifestReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	stored := sm.Status.DeepCopy()
 	generation := sm.Generation
 
-	f := r.reconcile(ctx, sm, stored)
+	var f *failure
+	if sm.DeletionTimestamp.IsZero() {
+		f = r.reconcile(ctx, sm, stored)
+	} else if f = r.finalize(ctx, sm); f == nil {
+		return ctrl.Result{}, nil
+	}
 	setReady(sm, generation, f)
 	if statusFailure := r.patchStatus(ctx, sm, stored); f == nil {
 		f = statusFailure
@@ -75,6 +81,11 @@ func (r *SopsManifestReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 func (r *SopsManifestReconciler) reconcile(ctx context.Context, sm *sopsv1alpha1.SopsManifest,
 	stored *sopsv1alpha1.SopsManifestStatus) *failure {
+	// What the record needs under the policy is settled before anything that
+	// can fail, so that a SopsManifest without its key can still be deleted.
+	if f := r.followPolicy(ctx, sm); f != nil {
+		return f
+	}
 	t, f := r.resolve(sm)
 	if f != nil {
 		return f
@@ -95,16 +106,103 @@ func (r *SopsManifestReconciler) reconcile(ctx context.Context, sm *sopsv1alpha1
 		}
 	}
 	// Recorded before the first apply, so that the object is never without a record.
-	if sm.Status.Target == nil {
+	old := sm.Status.Target
+	if old == nil {
 		sm.Status.Target = &t.ref
 		if f := r.patchStatus(ctx, sm, stored); f != nil {
+			return f
+		}
+	}
+	// An ownerReference cannot stand for a cluster-scoped target.
+	finalized := t.ref.Namespace == "" && sm.Spec.DeletionPolicy != sopsv1alpha1.DeletionPolicyRetain
+	if finalized {
+		if f := r.setFinalizer(ctx, sm, true); f != nil {
 			return f
 		}
 	}
 	if err := r.write(ctx, sm, u, current); err != nil {
 		return apiFailure(err, t.resource, "applying")
 	}
+	// The old target goes only now that the new one is in place.
+	if old != nil && *old != t.ref {
+		if err := r.release(ctx, sm, *old, u.GetUID()); err != nil {
+			return apiFailure(err, r.resourceOf(*old), "releasing")
+		}
+	}
 	sm.Status.Target = &t.ref
+	if !finalized {
+		return r.setFinalizer(ctx, sm, false)
+	}
+	return nil
+}
+
+// followPolicy brings the finalizer, and the ownerReference of the recorded
+// target, in line with the deletion policy.
+func (r *SopsManifestReconciler) followPolicy(ctx context.Context, sm *sopsv1alpha1.SopsManifest) *failure {
+	recorded := sm.Status.Target
+	if sm.Spec.DeletionPolicy != sopsv1alpha1.DeletionPolicyRetain {
+		if recorded != nil && recorded.Namespace == "" {
+			return r.setFinalizer(ctx, sm, true)
+		}
+		return nil
+	}
+	if f := r.setFinalizer(ctx, sm, false); f != nil {
+		return f
+	}
+	if recorded == nil || recorded.Namespace == "" {
+		return nil
+	}
+	u := emptyObject(*recorded)
+	err := r.Direct.Get(ctx, client.ObjectKeyFromObject(u), u)
+	if err == nil {
+		err = r.disown(ctx, sm, u, false)
+	}
+	if err = ignoreGone(err); err != nil {
+		return apiFailure(err, r.resourceOf(*recorded), "releasing")
+	}
+	return nil
+}
+
+// finalize removes the target of a SopsManifest that is being deleted. It does
+// not decrypt: the identity of a target is in plaintext.
+func (r *SopsManifestReconciler) finalize(ctx context.Context, sm *sopsv1alpha1.SopsManifest) *failure {
+	if !controllerutil.ContainsFinalizer(sm, targetFinalizer) {
+		return nil
+	}
+	if sm.Spec.DeletionPolicy != sopsv1alpha1.DeletionPolicyRetain {
+		recorded := sm.Status.Target
+		if recorded != nil {
+			if err := r.release(ctx, sm, *recorded, ""); err != nil {
+				return apiFailure(err, r.resourceOf(*recorded), "deleting")
+			}
+		}
+		// The manifest may name an object that was applied and not recorded yet.
+		// Forbidden means the operator could not have applied it.
+		if t, f := r.resolve(sm); f == nil && (recorded == nil || *recorded != t.ref) {
+			if err := r.release(ctx, sm, t.ref, ""); err != nil && !apierrors.IsForbidden(err) {
+				return apiFailure(err, t.resource, "deleting")
+			}
+		}
+	}
+	return r.setFinalizer(ctx, sm, false)
+}
+
+func (r *SopsManifestReconciler) setFinalizer(ctx context.Context, sm *sopsv1alpha1.SopsManifest,
+	want bool) *failure {
+	if controllerutil.ContainsFinalizer(sm, targetFinalizer) == want {
+		return nil
+	}
+	changed := sm.DeepCopy()
+	if want {
+		controllerutil.AddFinalizer(changed, targetFinalizer)
+	} else {
+		controllerutil.RemoveFinalizer(changed, targetFinalizer)
+	}
+	err := r.Patch(ctx, changed, client.MergeFromWithOptions(sm, client.MergeFromWithOptimisticLock{}))
+	if client.IgnoreNotFound(err) != nil {
+		return apiFailure(err, sopsManifests, "updating the finalizer of")
+	}
+	sm.Finalizers, sm.ResourceVersion = changed.Finalizers, changed.ResourceVersion
 	return nil
 }
 
