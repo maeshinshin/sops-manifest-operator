@@ -16,6 +16,8 @@ manager:
   replicas: 1
 
   image:
+    ## A repository that contains "@" is used as the whole image reference and tag is ignored. The released chart
+    ## pins its image by digest this way; to use another image, set repository (and tag).
     repository: ghcr.io/maeshinshin/sops-manifest-operator
     ## Image tag (defaults to Chart.appVersion if not set)
     ##
