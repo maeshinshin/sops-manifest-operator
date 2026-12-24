@@ -45,7 +45,7 @@ jobs:
       - name: Prepare sops-manifest-operator
         run: |
           make docker-build
-          kind load docker-image $IMG
+          kind load docker-image "$IMG"
 
       - name: Lint Helm Chart
         run: |
