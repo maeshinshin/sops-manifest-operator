@@ -16,7 +16,12 @@ limitations under the License.
 
 package controller
 
-import "testing"
+import (
+	"testing"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
 
 func TestSafeField(t *testing.T) {
 	for _, tt := range []struct{ in, want string }{
@@ -30,6 +35,28 @@ func TestSafeField(t *testing.T) {
 	} {
 		if got := safeField(tt.in); got != tt.want {
 			t.Errorf("safeField(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+func TestAPIFailureFields(t *testing.T) {
+	message := func(fields ...string) string {
+		causes := make([]metav1.StatusCause, len(fields))
+		for i, f := range fields {
+			causes[i] = metav1.StatusCause{Field: f}
+		}
+		return apiFailure(&apierrors.StatusError{ErrStatus: metav1.Status{
+			Reason:  metav1.StatusReasonInvalid,
+			Details: &metav1.StatusDetails{Causes: causes},
+		}}, sopsManifests, "applying").message
+	}
+	const want = "applying sopsmanifests.sops.maeshin.dev failed: Invalid at a, b, c, d, e, f, g, h, i, j"
+	for _, got := range []string{
+		message("k", "j", "i", "h", "g", "f", "e", "d", "c", "b", "a"),
+		message("a", "a", "b", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"),
+	} {
+		if got != want {
+			t.Errorf("message = %q, want %q", got, want)
 		}
 	}
 }

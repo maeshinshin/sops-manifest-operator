@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -68,12 +69,15 @@ func apiFailure(err error, gr schema.GroupResource, doing string) *failure {
 	if s.Details != nil {
 		var fields []string
 		for _, cause := range s.Details.Causes {
-			if field := safeField(cause.Field); field != "" && len(fields) < maxCauses {
+			if field := safeField(cause.Field); field != "" {
 				fields = append(fields, field)
 			}
 		}
+		// The API server lists causes in random order: the message must not follow it.
+		slices.Sort(fields)
+		fields = slices.Compact(fields)
 		if len(fields) > 0 {
-			message += " at " + strings.Join(fields, ", ")
+			message += " at " + strings.Join(fields[:min(len(fields), maxCauses)], ", ")
 		}
 	}
 	return fail(sopsv1alpha1.ReasonApplyFailed, message)

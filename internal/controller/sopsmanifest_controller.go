@@ -29,11 +29,13 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	sopsv1alpha1 "github.com/maeshinshin/sops-manifest-operator/api/v1alpha1"
@@ -281,7 +283,9 @@ func (r *SopsManifestReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			5*time.Millisecond, resyncPeriod)
 	}
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&sopsv1alpha1.SopsManifest{}).
+		// Without this a changed status message would undo the back-off. manifest,
+		// sops and a deletion raise the generation too.
+		For(&sopsv1alpha1.SopsManifest{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("sopsmanifest").
 		WithOptions(controller.Options{RateLimiter: r.rateLimiter}).
 		// Metadata only: the cache never holds the content of a Secret.

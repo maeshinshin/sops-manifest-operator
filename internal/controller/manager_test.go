@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	. "github.com/onsi/gomega"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -137,6 +139,45 @@ var _ = Describe("Manager", func() {
 			longest = max(longest, r.rateLimiter.When(reconcile.Request{}))
 		}
 		Expect(longest).To(Equal(resyncPeriod))
+	})
+
+	It("leaves a failure with several invalid fields to the back-off", func() {
+		startManager(f.ns) // back-off is an hour
+		failures := func() (n int) {
+			for line := range strings.Lines(string(logs.Contents())) {
+				if strings.Contains(line, "Reconciler error") && strings.Contains(line, f.ns) {
+					n++
+				}
+			}
+			return n
+		}
+		// The API server lists these in random order.
+		sm := f.create("s", secretManifest(`"stringData":{"a b":"1","c d":"2","e f":"3","g h":"4","i j":"5","k l":"6"}`))
+		Eventually(reasonOf(sm)).Should(Equal(sopsv1alpha1.ReasonApplyFailed))
+		Eventually(failures).Should(Equal(1))
+		Consistently(failures).WithTimeout(3 * time.Second).Should(Equal(1))
+	})
+
+	It("acts on a change of only the manifest, of only sops, and on the deletion", func() {
+		startManager(f.ns)
+		sm := f.create("w", widgetManifest(appName, oneHost))
+		Eventually(reasonOf(sm)).Should(Equal(sopsv1alpha1.ReasonApplied))
+
+		sm.Manifest.Raw = []byte(strings.Replace(string(sm.Manifest.Raw), `"spec":{`, `"spec":{"color":"red",`, 1))
+		Expect(k8sClient.Update(ctx, sm)).To(Succeed())
+		Eventually(func() any { return live(widget(f.ns, appName)).Object["spec"] }).WithTimeout(10 * time.Second).
+			Should(HaveKeyWithValue("color", "red"))
+		Eventually(reasonOf(sm)).Should(Equal(sopsv1alpha1.ReasonApplied))
+
+		sm.Sops.Raw = []byte(`{"version":"3.13.3"}`)
+		Expect(k8sClient.Update(ctx, sm)).To(Succeed())
+		Eventually(reasonOf(sm)).WithTimeout(10 * time.Second).ShouldNot(BeElementOf("", sopsv1alpha1.ReasonApplied))
+
+		Expect(k8sClient.Delete(ctx, sm)).To(Succeed())
+		Eventually(func() bool {
+			w := widget(f.ns, appName)
+			return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(w), w))
+		}).WithTimeout(10 * time.Second).Should(BeTrue())
 	})
 
 	It("never shows a value that the API server quotes in a rejection", func() {
