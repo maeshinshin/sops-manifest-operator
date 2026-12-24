@@ -87,6 +87,12 @@ jobs:
           done
           test "$rendered" = 1
 
+          # The API server calls the webhook, so its NetworkPolicy must not limit the source.
+          from=$(helm template sops-manifest-operator ./dist/chart --set networkPolicy.enabled=true |
+            yq 'select(.metadata.name == "sops-manifest-operator-allow-webhook-traffic") | .spec.ingress[] | has("from")')
+          echo "webhook NetworkPolicy has from: ${from}"
+          test "$from" = false
+
       - name: Install kind
         env:
           KIND_VERSION: v0.33.0

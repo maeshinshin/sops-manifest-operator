@@ -16,11 +16,8 @@ spec:
   policyTypes:
     - Ingress
   ingress:
-    - from:
-      - namespaceSelector:
-          matchLabels:
-            webhook: enabled
-      ports:
+    # No "from": the API server calls the webhook, and no namespaceSelector reliably matches it.
+    - ports:
         - port: {{ .Values.webhook.port }}
           protocol: TCP
 {{- end }}
