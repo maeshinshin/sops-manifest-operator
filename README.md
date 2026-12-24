@@ -1,5 +1,317 @@
 # sops-manifest-operator
 
-A Kubernetes operator that decrypts a SOPS-encrypted manifest of any allowed kind and applies it.
+A Kubernetes operator with one kind, `SopsManifest`: a single manifest of any
+kind you allow, encrypted with SOPS where it needs to be. The operator decrypts
+it and applies it with server-side apply, so your GitOps tool can sync it from
+Git like any other object.
 
-Not released yet.
+```yaml
+apiVersion: sops.maeshin.dev/v1alpha1
+kind: SopsManifest
+metadata:
+  name: app
+  namespace: demo
+spec:
+  decryption:
+    age:
+      keyRef: {namespace: sops-system, name: age-key, key: keys.txt}
+manifest:
+  apiVersion: gateway.networking.k8s.io/v1
+  kind: HTTPRoute
+  metadata:
+    name: app
+  spec:
+    parentRefs:
+      - name: example-gateway
+    hostnames:
+      - ENC[AES256_GCM,data:...]
+sops:
+  # written by the sops command
+```
+
+## Status
+
+Not released yet. There is no published image or chart, and the API may change.
+
+## Compared with other approaches
+
+**SOPS operators for Secrets** turn an encrypted custom resource into a Secret.
+This operator also handles other kinds, such as an HTTPRoute with a private
+hostname. The price is that it can be granted write access to more than Secrets.
+
+**KSOPS** decrypts while Argo CD renders the manifests. It needs no extra
+operator or custom resource, and Argo CD can compare the decrypted values with
+the cluster before a sync. In exchange, Argo CD holds the key and the decrypted
+manifests, and has to be allowed to run exec plugins.
+
+With `SopsManifest`, Argo CD never needs the key, and what it syncs stays
+encrypted. The downside: **Argo CD shows only the encrypted manifest.** There is
+no diff of decrypted values, so a change to an encrypted field appears as one
+ciphertext replacing another.
+
+## Install
+
+[cert-manager](https://cert-manager.io/docs/installation/) is required: it
+issues the certificate of the validating webhook.
+
+Until there is a release, build and push the image yourself and install the
+chart from this repository:
+
+```sh
+make docker-build docker-push IMG=registry.example.com/sops-manifest-operator:dev
+helm install sops-manifest-operator ./dist/chart \
+  --namespace sops-manifest-operator-system --create-namespace \
+  --set manager.image.repository=registry.example.com/sops-manifest-operator \
+  --set manager.image.tag=dev
+```
+
+By default the operator can apply Secrets only. See
+[Allowed kinds](#allowed-kinds).
+
+## Create a key
+
+With [age](https://github.com/FiloSottile/age):
+
+```sh
+age-keygen -o keys.txt        # or: age-keygen -pq -o keys.txt  (post-quantum)
+kubectl create namespace sops-system
+kubectl create secret generic age-key -n sops-system --from-file=keys.txt
+```
+
+`age-keygen` prints the public key (the recipient). Keep `keys.txt` out of Git
+and keep a copy somewhere safe.
+
+## Encrypt a manifest
+
+`.sops.yaml` at the root of your repository:
+
+```yaml
+creation_rules:
+  - path_regex: \.sops\.yaml$
+    age: age1examplereplacewithyourrecipient
+    encrypted_regex: ^(data|stringData|hostnames|dnsNames)$
+    mac_only_encrypted: true
+```
+
+`encrypted_regex` matches field names at any depth. Add the fields you want
+hidden, but never `apiVersion`, `kind`, `metadata` or `name`: the operator and
+the webhook have to read what the target is. `mac_only_encrypted` lets `sops`
+itself still open a file after you edit a plaintext field by hand.
+
+Write the `SopsManifest` in plaintext, for example `db.sops.yaml`:
+
+```yaml
+apiVersion: sops.maeshin.dev/v1alpha1
+kind: SopsManifest
+metadata:
+  name: db
+  namespace: demo
+spec:
+  decryption:
+    age:
+      keyRef: {namespace: sops-system, name: age-key, key: keys.txt}
+manifest:
+  apiVersion: v1
+  kind: Secret
+  metadata:
+    name: db
+  stringData:
+    password: example-password
+```
+
+Then encrypt it and commit the result:
+
+```sh
+sops encrypt -i db.sops.yaml
+```
+
+`config/samples/` holds encrypted examples of a Secret and an HTTPRoute, with a
+key that is public and for those samples only.
+
+## Fields
+
+| Field | Meaning |
+|---|---|
+| `spec.decryption.age.keyRef` | Secret key holding age identities, one per line. |
+| `spec.decryption.pgp.keyRef` | Secret key holding an armored PGP private key. |
+| `spec.decryption.pgp.passphraseRef` | Secret key holding its passphrase. Optional. |
+| `spec.deletionPolicy` | `Delete` (also when unset) or `Retain`: what happens to the target when it is no longer wanted. |
+| `spec.adopt` | `true` allows taking over an existing object that nothing manages. |
+| `manifest` | The object to apply. `apiVersion`, `kind` and `metadata.name` are plaintext. `metadata.namespace` is empty or that of the `SopsManifest`. |
+| `sops` | Metadata written by the `sops` command. |
+| `status.conditions` | One condition, `Ready`. |
+| `status.observedGeneration` | Generation the condition was set for. |
+| `status.target` | `apiVersion`, `kind`, `namespace` and `name` of the object applied last. |
+
+Set exactly one of `age` and `pgp`. A `keyRef` or `passphraseRef` has `name`,
+`key` and an optional `namespace`, which defaults to that of the
+`SopsManifest`.
+
+## Behaviour
+
+- The target is applied again every 5 minutes, so hand edits and deletions are
+  undone. Only the fields in `manifest` are owned; other fields are left alone.
+  Field conflicts are forced.
+- A Secret's `stringData` is applied as `data`.
+- When the target changes (another kind or name), the new one is applied first
+  and the old one is then handled by `deletionPolicy`.
+- With `Delete`, a namespaced target gets an owner reference, and a
+  cluster-scoped target is removed through a finalizer.
+
+### Existing objects
+
+| State of the object | Result |
+|---|---|
+| Applied by this `SopsManifest` | Updated. |
+| Unmanaged, `adopt: true` | Taken over. |
+| Unmanaged, no `adopt` | Left alone, `Conflict`. |
+| Owned by another controller or a living `SopsManifest`, or tracked by Argo CD | Left alone, `Conflict`, even with `adopt`. |
+
+"Tracked by Argo CD" means it has the `argocd.argoproj.io/tracking-id`
+annotation. An object whose `SopsManifest` no longer exists counts as
+unmanaged. Taking over an object created with `kubectl apply` also takes over
+the fields that command owned.
+
+## Rights
+
+### Author
+
+The webhook checks that whoever creates or updates a `SopsManifest` could have
+done the same by hand. Besides the right to write the `SopsManifest`, the
+author needs:
+
+- `get` on every Secret named in `spec.decryption`;
+- `create`, `patch` and `delete` on the target (`delete` is not needed with
+  `Retain`);
+- `delete` on the previous target, when an update changes the target or changes
+  `Retain` to `Delete`.
+
+With a GitOps tool the author is the tool's ServiceAccount, not the person who
+pushed, and that account often has broad rights. Then `allowedResources` and
+access to the repository are the real limits.
+
+### Allowed kinds
+
+The operator's own RBAC is the allow-list. The chart value `allowedResources`
+grants `get`, `create`, `patch` and `delete` on each entry in the whole
+cluster:
+
+```yaml
+allowedResources:
+  - apiGroups: [""]
+    resources: [secrets]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [httproutes]
+```
+
+Your list replaces the default, so keep `secrets` if you still want them. An
+empty list allows nothing.
+
+**Every kind you add widens what the operator can do**, and so what anyone who
+gets hold of its ServiceAccount can do. Kinds that run code or grant rights
+(Deployments, Pods, RoleBindings and the like) widen it the most.
+
+Independently of this list, the operator reads Secrets in every namespace to
+fetch keys, and its leader election Role covers ConfigMaps, Leases and Events in
+its own namespace.
+
+Admission policies still apply, since everything goes through the API server.
+
+## Status reasons
+
+| Reason | Meaning |
+|---|---|
+| `Applied` | `Ready=True`. |
+| `KeyUnavailable` | A key Secret or its key is missing, or the key material cannot be used. |
+| `DecryptFailed` | No key opens the file, or a value was edited, moved or left in plaintext. |
+| `InvalidManifest` | The result is not a usable manifest: missing name, other namespace, a value still encrypted. |
+| `NotPermitted` | The API server forbids it: usually the kind is not in `allowedResources`. |
+| `Conflict` | The object exists and belongs to someone else, or needs `adopt: true`. |
+| `ApplyFailed` | The API server refused it for another reason, or does not know the kind. |
+
+Messages name the reason and at most a field path. Text from the API server is
+left out, because it can quote decrypted values.
+
+## Rotate a key
+
+1. Create a new identity and add it to `keys.txt` in the key Secret, keeping the
+   old one.
+2. Put the new recipient in place of the old one in `.sops.yaml`, run
+   `sops updatekeys <file>` on every file, and push.
+3. When every `SopsManifest` is `Ready` for its new generation, remove the old
+   identity from the Secret.
+
+The operator watches key Secrets and decrypts again when one changes. Rotation
+does not protect what is already in your Git history from whoever holds the old
+key; if that key leaked, change the secret values too.
+
+## Keys
+
+| Supported | Refused or unsupported |
+|---|---|
+| age `AGE-SECRET-KEY-1...` | age plugin keys (`AGE-PLUGIN-...`), which run external programs |
+| age post-quantum `AGE-SECRET-KEY-PQ-1...` | SSH keys |
+| PGP, with or without passphrase | Cloud KMS, Vault |
+| | files with more than one key group (Shamir) |
+
+For PGP, export the key with `gpg --export-secret-keys --armor <fingerprint>`.
+
+## What is and is not detected
+
+Detected:
+
+- an encrypted value that was edited;
+- an encrypted value moved to another path;
+- plaintext in a field that should be encrypted.
+
+**Not** detected:
+
+- a removed field;
+- an edited plaintext field;
+- reordering inside one array;
+- an encrypted value replaced by an empty string;
+- a changed type label (string, int, float, bool).
+
+The reason is that the MAC over the whole file is not compared. The API server
+does not keep the order of object keys, and the MAC depends on it, so intact
+files would fail. Which fields "should be encrypted" is read from the `sops`
+block of the file, which is itself not protected.
+
+A MAC would not stop someone who can write to your repository anyway: **anyone
+with the public key can create a valid file.** Write access to the repository
+is the real protection.
+
+## Argo CD health
+
+Add this to the `argocd-cm` ConfigMap so that Argo CD shows the state of a
+`SopsManifest`:
+
+```yaml
+data:
+  resource.customizations.health.sops.maeshin.dev_SopsManifest: |
+    local hs = {status = "Progressing", message = "Waiting for the operator"}
+    if obj.status == nil or obj.status.observedGeneration ~= obj.metadata.generation then
+      return hs
+    end
+    for _, condition in ipairs(obj.status.conditions or {}) do
+      if condition.type == "Ready" then
+        if condition.status == "True" then
+          hs.status = "Healthy"
+        elseif condition.status == "False" then
+          hs.status = "Degraded"
+        end
+        hs.message = condition.reason .. ": " .. condition.message
+      end
+    end
+    return hs
+```
+
+## Development
+
+`make help` lists the targets. After changing anything under `config/`, run
+`make chart` (needs `kubebuilder`) and commit the result. The end-to-end tests
+(`make test-e2e`) need Docker, Kind and `sops`.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).
