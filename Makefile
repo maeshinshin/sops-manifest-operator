@@ -148,6 +148,10 @@ docker-buildx: ## Build and push docker image for the manager for cross-platform
 chart: ## Refresh the generated parts of the Helm chart from config/.
 	$(KUBEBUILDER) edit --plugins=helm/v2-alpha
 
+.PHONY: notices
+notices: ## Regenerate THIRD-PARTY-NOTICES from the modules linked into the manager.
+	hack/third-party-notices.sh
+
 .PHONY: build-installer
 build-installer: manifests generate kustomize ## Generate a consolidated YAML with CRDs and deployment.
 	mkdir -p dist
