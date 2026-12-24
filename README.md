@@ -190,6 +190,19 @@ With a GitOps tool the author is the tool's ServiceAccount, not the person who
 pushed, and that account often has broad rights. Then `allowedResources` and
 access to the repository are the real limits.
 
+Some things follow from the operator doing the work:
+
+- RBAC kinds and `SopsManifest` itself are refused as targets, because their own
+  checks would look at the rights of the operator instead of the author's.
+- Rights are checked when a `SopsManifest` is created or changed. Taking them
+  away later does not stop the operator from applying it again.
+- Admission policies and other webhooks see the operator as the user, not the
+  author.
+- Whoever may delete a `SopsManifest` may thereby delete its target.
+- All of this depends on the webhook. Do not install the chart with
+  `webhook.enabled: false` where authors are not trusted with everything the
+  operator may do.
+
 ### Allowed kinds
 
 The operator's own RBAC is the allow-list. The chart value `allowedResources`
