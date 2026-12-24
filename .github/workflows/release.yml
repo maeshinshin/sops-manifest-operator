@@ -1,0 +1,191 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  IMAGE: ghcr.io/maeshinshin/sops-manifest-operator
+  CHART: oci://ghcr.io/maeshinshin/charts/sops-manifest-operator
+
+jobs:
+  verify:
+    name: Verify the tagged commit
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the tag, the changelog and the chart version
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main ||
+            { echo "${GITHUB_REF_NAME} is not on main" >&2; exit 1; }
+          section=$(awk -v h="## ${GITHUB_REF_NAME}" '/^## / { p = ($0 == h || index($0, h " ") == 1); next } p' CHANGELOG.md)
+          [[ -n "${section//[[:space:]]/}" ]] ||
+            { echo "CHANGELOG.md has no section for ${GITHUB_REF_NAME}" >&2; exit 1; }
+          test "v$(yq .version dist/chart/Chart.yaml)" = "$GITHUB_REF_NAME"
+          test "$(yq .appVersion dist/chart/Chart.yaml)" = "$GITHUB_REF_NAME"
+
+      # No cache: nothing a pull request wrote reaches a release.
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install kubebuilder
+        env:
+          KUBEBUILDER_VERSION: v4.15.0
+          KUBEBUILDER_SHA256: 9632ba818c35e10d9664f19090972ee5d667bdffbf4b83c34e8374c5e846afa2
+        run: |
+          curl -fsSLo kubebuilder "https://github.com/kubernetes-sigs/kubebuilder/releases/download/${KUBEBUILDER_VERSION}/kubebuilder_linux_amd64"
+          echo "${KUBEBUILDER_SHA256}  kubebuilder" | sha256sum --check
+          sudo install -m 0755 kubebuilder /usr/local/bin/kubebuilder
+          rm kubebuilder
+
+      - name: Check generated files are up to date
+        run: |
+          make manifests generate chart notices
+          git status --porcelain
+          test -z "$(git status --porcelain)"
+          grep -q "golang:$(go list -m -f '{{.GoVersion}}')@" Dockerfile
+
+      - name: Lint
+        run: |
+          make lint-config lint
+          helm lint dist/chart
+
+      - name: Test
+        run: make test
+
+      - name: govulncheck
+        run: make vuln
+
+  publish:
+    name: Publish the image, the chart and the GitHub release
+    needs: verify
+    # Add required reviewers to this environment in the repository settings.
+    environment: release
+    permissions:
+      contents: write # create the GitHub release
+      packages: write # push to GHCR
+      id-token: write # keyless cosign
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install helm and cosign
+        env:
+          HELM_VERSION: v4.3.3
+          HELM_SHA256: 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
+          COSIGN_VERSION: v3.1.7
+          COSIGN_SHA256: 51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo helm.tar.gz "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          curl -fsSLo cosign "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64"
+          printf '%s  helm.tar.gz\n%s  cosign\n' "$HELM_SHA256" "$COSIGN_SHA256" | sha256sum --check
+          tar -xzf helm.tar.gz linux-amd64/helm
+          sudo install -m 0755 linux-amd64/helm cosign /usr/local/bin/
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+          cache-binary: false
+
+      - name: Log in to GHCR
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          echo "$TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      # A re-run keeps what is already published: the tag is not moved, so signatures and the chart stay valid.
+      - name: Push the image
+        id: image
+        env:
+          SBOM_GENERATOR: docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430
+        run: |
+          if digest=$(docker buildx imagetools inspect "${IMAGE}:${GITHUB_REF_NAME}" --format '{{.Manifest.Digest}}'); then
+            revision=$(docker buildx imagetools inspect --raw "${IMAGE}@${digest}" |
+              jq -r '.annotations["org.opencontainers.image.revision"]')
+            [[ "$revision" == "$GITHUB_SHA" ]] ||
+              { echo "${IMAGE}:${GITHUB_REF_NAME} exists and was built from ${revision}" >&2; exit 1; }
+          else
+            docker buildx build --push --platform linux/amd64,linux/arm64 --tag "${IMAGE}:${GITHUB_REF_NAME}" \
+              --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+              --label "org.opencontainers.image.licenses=Apache-2.0" \
+              --annotation "index:org.opencontainers.image.revision=${GITHUB_SHA}" \
+              --attest "type=sbom,generator=${SBOM_GENERATOR}" --attest type=provenance,mode=max \
+              --metadata-file "$RUNNER_TEMP/image.json" .
+            digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/image.json")
+          fi
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+
+      # The published chart's default image is pinned by digest. What is attached to the release is pulled back.
+      - name: Push the chart
+        id: chart
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          export REF="${IMAGE}:${GITHUB_REF_NAME}@${DIGEST}"
+          pull() { helm pull "$CHART" --version "$version" --destination dist/release > "$RUNNER_TEMP/pull.txt" 2>&1; }
+          mkdir -p dist/release
+          if ! pull; then
+            yq -i '.manager.image.repository = strenv(REF)' dist/chart/values.yaml
+            helm package dist/chart --destination "$RUNNER_TEMP/chart"
+            helm push "$RUNNER_TEMP/chart/sops-manifest-operator-${version}.tgz" "${CHART%/*}"
+            pull || { cat "$RUNNER_TEMP/pull.txt" >&2; exit 1; }
+          fi
+          test "$(helm show values "dist/release/sops-manifest-operator-${version}.tgz" | yq .manager.image.repository)" = "$REF"
+          digest=$(sed -n 's/^Digest: //p' "$RUNNER_TEMP/pull.txt")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+
+      - name: Sign and verify
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+          CHART_DIGEST: ${{ steps.chart.outputs.digest }}
+        run: |
+          for ref in "${IMAGE}@${IMAGE_DIGEST}" "${CHART#oci://}@${CHART_DIGEST}"; do
+            cosign sign --yes "$ref"
+            cosign verify "$ref" \
+              --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          done
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          awk -v h="## ${GITHUB_REF_NAME}" '/^## / { p = ($0 == h || index($0, h " ") == 1); next } p' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          cd dist/release
+          sha256sum -- *.tgz > checksums.txt
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --clobber -- *.tgz checksums.txt
+            gh release edit "$GITHUB_REF_NAME" --draft=false --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            prerelease=false
+            [[ "$GITHUB_REF_NAME" != *-* ]] || prerelease=true
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
+              --prerelease="$prerelease" --notes-file "$RUNNER_TEMP/notes.md" -- *.tgz checksums.txt
+          fi
