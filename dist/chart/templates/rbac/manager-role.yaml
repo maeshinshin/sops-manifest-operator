@@ -11,12 +11,24 @@ metadata:
   name: {{ include "sops-manifest-operator.resourceName" (dict "suffix" "manager-role" "context" $) }}
 rules:
 - apiGroups:
+  - ""
+  resources:
+  - secrets
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - authorization.k8s.io
+  resources:
+  - subjectaccessreviews
+  verbs:
+  - create
+- apiGroups:
   - sops.maeshin.dev
   resources:
   - sopsmanifests
   verbs:
-  - create
-  - delete
   - get
   - list
   - patch
