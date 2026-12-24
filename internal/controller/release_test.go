@@ -141,6 +141,21 @@ var _ = Describe("Release", func() {
 		Expect(exists(clusterWidget())).To(BeTrue())
 	})
 
+	It("does not delete an object that changes between the label check and the delete", func() {
+		sm := f.create("c", clusterManifest())
+		apply(sm)
+		Expect(k8sClient.Delete(ctx, sm)).To(Succeed())
+		r := newReconciler()
+		r.Direct = &interfering{Client: k8sClient, beforeWrite: func() {
+			w := live(clusterWidget())
+			w.SetLabels(nil)
+			Expect(k8sClient.Update(ctx, w)).To(Succeed())
+		}}
+		_, err := reconcileWith(r, sm)
+		Expect(err).To(HaveOccurred())
+		Expect(exists(clusterWidget())).To(BeTrue())
+	})
+
 	It("lets go of a SopsManifest whose target it was never allowed to read", func() {
 		sm := f.create("c", clusterManifest())
 		sm.Finalizers = []string{targetFinalizer}

@@ -285,3 +285,8 @@ func (c *sameObject) Get(ctx context.Context, key client.ObjectKey, obj client.O
 	}
 	return c.Client.Get(ctx, key, obj, opts...)
 }
+
+func (c *interfering) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	c.interfere()
+	return c.Client.Delete(ctx, obj, opts...)
+}
