@@ -26,6 +26,39 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Install kubebuilder
+        env:
+          KUBEBUILDER_VERSION: v4.15.0
+          KUBEBUILDER_SHA256: 9632ba818c35e10d9664f19090972ee5d667bdffbf4b83c34e8374c5e846afa2
+        run: |
+          curl -fsSLo kubebuilder "https://github.com/kubernetes-sigs/kubebuilder/releases/download/${KUBEBUILDER_VERSION}/kubebuilder_linux_amd64"
+          echo "${KUBEBUILDER_SHA256}  kubebuilder" | sha256sum --check
+          sudo install -m 0755 kubebuilder /usr/local/bin/kubebuilder
+          rm kubebuilder
+
+      - name: Check the chart is up to date
+        run: |
+          make chart
+          git status --porcelain
+          git diff --exit-code
+          test -z "$(git status --porcelain)"
+
+      - name: Check the allowed resources rendering
+        run: |
+          # Prints the ClusterRole's rules and the binding's role and ServiceAccount.
+          render() {
+            helm template sops-manifest-operator ./dist/chart "$@" |
+              yq -o=json -I=0 'select(.metadata.name == "sops-manifest-operator-allowed-resources")
+                | .rules // (.roleRef.name + " " + .subjects[0].name)'
+          }
+          binding='"sops-manifest-operator-allowed-resources sops-manifest-operator-controller-manager"'
+          secrets='{"apiGroups":[""],"resources":["secrets"],"verbs":["get","create","patch","delete"]}'
+          routes='{"apiGroups":["gateway.networking.k8s.io"],"resources":["httproutes"],"verbs":["get","create","patch","delete"]}'
+          test "$(render)" = "[${secrets}]"$'\n'"${binding}"
+          added='[{"apiGroups":[""],"resources":["secrets"]},{"apiGroups":["gateway.networking.k8s.io"],"resources":["httproutes"]}]'
+          test "$(render --set-json "allowedResources=${added}")" = "[${secrets},${routes}]"$'\n'"${binding}"
+          test -z "$(render --set-json 'allowedResources=[]')"
+
       - name: Install kind
         env:
           KIND_VERSION: v0.33.0
