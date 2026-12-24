@@ -161,6 +161,7 @@ func TestPGPKeyRing(t *testing.T) {
 
 	const (
 		unreadable = "the PGP private key cannot be read"
+		needed     = "the PGP private key needs a passphrase: set passphraseRef"
 		wrong      = "the passphrase does not unlock the PGP private key"
 	)
 	tests := []struct {
@@ -179,9 +180,9 @@ func TestPGPKeyRing(t *testing.T) {
 		{"public key before the private key", forSecond, slices.Concat(public, []byte("\n"), secondKey), "", ""},
 		{"first key locked, file for the second", forSecond, lockedFirst, "open sesame", ""},
 		{"first key locked, file for the first", forLocked, lockedFirst, "open sesame", ""},
-		{"no passphrase", forSecond, lockedFirst, "", wrong},
+		{"no passphrase", forSecond, lockedFirst, "", needed},
 		{"wrong passphrase", forSecond, lockedFirst, "guess", wrong},
-		{"second key locked, no passphrase", forSecond, slices.Concat(secondKey, []byte("\n"), privateKey(t, locked)), "", wrong},
+		{"second key locked, no passphrase", forSecond, slices.Concat(secondKey, []byte("\n"), privateKey(t, locked)), "", needed},
 		{"public keys only", forFirst, slices.Concat(public, []byte("\n"), public), "", unreadable},
 		{"text after a block", forFirst, slices.Concat(firstKey, []byte("\nmore")), "", unreadable},
 		{"truncated second block", forFirst, slices.Concat(firstKey, []byte("\n"), secondKey[:len(secondKey)/2]), "", unreadable},

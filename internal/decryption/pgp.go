@@ -71,7 +71,11 @@ func pgpUnwrapper(armoredKeys, passphrase []byte) (unwrapFunc, error) {
 	ours := map[string]bool{}
 	for _, entity := range ring {
 		if err := entity.DecryptPrivateKeys(passphrase); err != nil {
-			return nil, &Error{Kind: KindKey, Message: "the passphrase does not unlock the PGP private key"}
+			message := "the passphrase does not unlock the PGP private key"
+			if len(passphrase) == 0 {
+				message = "the PGP private key needs a passphrase: set passphraseRef"
+			}
+			return nil, &Error{Kind: KindKey, Message: message}
 		}
 		ours[fmt.Sprintf("%X", entity.PrimaryKey.Fingerprint)] = true
 		for _, sub := range entity.Subkeys {
