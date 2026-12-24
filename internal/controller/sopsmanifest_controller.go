@@ -22,6 +22,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -83,8 +84,15 @@ func (r *SopsManifestReconciler) reconcile(ctx context.Context, sm *sopsv1alpha1
 		return f
 	}
 	current := emptyObject(t.ref)
-	if err := r.Direct.Get(ctx, client.ObjectKeyFromObject(current), current); client.IgnoreNotFound(err) != nil {
+	switch err := r.Direct.Get(ctx, client.ObjectKeyFromObject(current), current); {
+	case apierrors.IsNotFound(err):
+		current = nil
+	case err != nil:
 		return apiFailure(err, t.resource, "reading")
+	default:
+		if f := r.checkOwner(ctx, sm, current); f != nil {
+			return f
+		}
 	}
 	// Recorded before the first apply, so that the object is never without a record.
 	if sm.Status.Target == nil {
@@ -93,7 +101,7 @@ func (r *SopsManifestReconciler) reconcile(ctx context.Context, sm *sopsv1alpha1
 			return f
 		}
 	}
-	if err := r.apply(ctx, u); err != nil {
+	if err := r.write(ctx, sm, u, current); err != nil {
 		return apiFailure(err, t.resource, "applying")
 	}
 	sm.Status.Target = &t.ref

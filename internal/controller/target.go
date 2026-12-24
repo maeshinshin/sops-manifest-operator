@@ -21,6 +21,7 @@ import (
 	"encoding/base64"
 
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -119,7 +120,29 @@ func foldStringData(u *unstructured.Unstructured) bool {
 	return true
 }
 
-func (r *SopsManifestReconciler) apply(ctx context.Context, u *unstructured.Unstructured) error {
-	return r.Direct.Apply(ctx, client.ApplyConfigurationFromUnstructured(u),
-		client.FieldOwner(fieldOwner), client.ForceOwnership)
+// write makes the target what u says. current is the object that was checked,
+// nil if there was none. Nothing that happened to it since is overwritten: a new
+// object is created, and every later write carries the resourceVersion of the one before.
+func (r *SopsManifestReconciler) write(ctx context.Context, sm *sopsv1alpha1.SopsManifest,
+	u, current *unstructured.Unstructured) error {
+	switch {
+	case current == nil:
+		created := u.DeepCopy()
+		if err := r.Direct.Create(ctx, created, client.FieldOwner(fieldOwner),
+			client.FieldValidation(metav1.FieldValidationStrict)); err != nil {
+			return err
+		}
+		current = created
+	case current.GetLabels()[ownerLabel] != string(sm.UID):
+		if err := r.takeOver(ctx, current); err != nil {
+			return err
+		}
+	}
+	u.SetResourceVersion(current.GetResourceVersion())
+	if err := r.Direct.Apply(ctx, client.ApplyConfigurationFromUnstructured(u),
+		client.FieldOwner(fieldOwner), client.ForceOwnership); err != nil {
+		return err
+	}
+	// u now holds the answer of the server.
+	return r.dropCreateEntry(ctx, u)
 }

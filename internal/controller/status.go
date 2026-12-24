@@ -35,6 +35,8 @@ import (
 // maxCauses keeps the condition message short.
 const maxCauses = 10
 
+var sopsManifests = sopsv1alpha1.SchemeGroupVersion.WithResource("sopsmanifests").GroupResource()
+
 // failure is why a SopsManifest is not Ready. Its message is built by the
 // operator: it goes to status and, through the returned error, to the log.
 type failure struct {
@@ -103,8 +105,7 @@ func (r *SopsManifestReconciler) patchStatus(ctx context.Context, sm *sopsv1alph
 	base := sm.DeepCopy()
 	base.Status = *stored
 	if err := r.Status().Patch(ctx, sm.DeepCopy(), client.MergeFrom(base)); client.IgnoreNotFound(err) != nil {
-		return apiFailure(err, sopsv1alpha1.SchemeGroupVersion.WithResource("sopsmanifests").GroupResource(),
-			"writing the status of")
+		return apiFailure(err, sopsManifests, "writing the status of")
 	}
 	*stored = *sm.Status.DeepCopy()
 	return nil

@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"time"
@@ -237,4 +238,27 @@ func limitedClient() client.Client {
 	c, err := client.New(impersonating, client.Options{Scheme: k8sClient.Scheme()})
 	Expect(err).NotTo(HaveOccurred())
 	return c
+}
+
+// interfering acts as somebody else between what the operator reads and its first write of a target.
+type interfering struct {
+	client.Client
+	beforeWrite func()
+}
+
+func (c *interfering) interfere() {
+	if f := c.beforeWrite; f != nil {
+		c.beforeWrite = nil
+		f()
+	}
+}
+
+func (c *interfering) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	c.interfere()
+	return c.Client.Create(ctx, obj, opts...)
+}
+
+func (c *interfering) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+	c.interfere()
+	return c.Client.Apply(ctx, obj, opts...)
 }
