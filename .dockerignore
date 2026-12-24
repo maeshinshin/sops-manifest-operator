@@ -12,3 +12,7 @@
 # Re-include Go module files
 !go.mod
 !go.sum
+
+# Re-include the licence files shipped in the image
+!LICENSE
+!THIRD-PARTY-NOTICES
