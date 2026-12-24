@@ -212,8 +212,8 @@ gets hold of its ServiceAccount can do. Kinds that run code or grant rights
 (Deployments, Pods, RoleBindings and the like) widen it the most.
 
 Independently of this list, the operator reads Secrets in every namespace to
-fetch keys, and its leader election Role covers ConfigMaps, Leases and Events in
-its own namespace.
+fetch keys, and its leader election Role covers Leases and Events in its own
+namespace.
 
 Admission policies still apply, since everything goes through the API server.
 
