@@ -28,6 +28,7 @@ import (
 	"github.com/getsops/sops/v3/aes"
 	sopsage "github.com/getsops/sops/v3/age"
 	"github.com/getsops/sops/v3/config"
+	"github.com/getsops/sops/v3/keys"
 	sopsjson "github.com/getsops/sops/v3/stores/json"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -88,6 +89,11 @@ func (f *fixture) seal(manifest string) (runtime.RawExtension, apiextensionsv1.J
 	master, err := sopsage.MasterKeyFromRecipient(f.identity.Recipient().String())
 	Expect(err).NotTo(HaveOccurred())
 	Expect(master.EncryptIfNeeded(dataKey)).To(Succeed())
+	return sealFor(manifest, dataKey, master)
+}
+
+// sealFor encrypts manifest with dataKey, which master already holds encrypted.
+func sealFor(manifest string, dataKey []byte, master keys.MasterKey) (runtime.RawExtension, apiextensionsv1.JSON) {
 	store := sopsjson.NewStore(&config.JSONStoreConfig{})
 	branches, err := store.LoadPlainFile([]byte(`{"manifest":` + manifest + `}`))
 	Expect(err).NotTo(HaveOccurred())

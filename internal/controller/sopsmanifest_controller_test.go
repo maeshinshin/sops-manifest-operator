@@ -17,12 +17,20 @@ limitations under the License.
 package controller
 
 import (
+	"bytes"
+	"crypto/rand"
+	"fmt"
 	"time"
+
+	"github.com/ProtonMail/go-crypto/openpgp"
+	"github.com/ProtonMail/go-crypto/openpgp/armor"
+	"github.com/getsops/sops/v3/pgp"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -100,6 +108,49 @@ var _ = Describe("Apply", func() {
 		})
 		Expect(refuse(sm, sopsv1alpha1.ReasonKeyUnavailable).Message).To(ContainSubstring(f.ns + "/passphrase"))
 		Expect(sm.KeyRefs()).To(HaveLen(2))
+	})
+
+	It("applies with a passphrase-protected PGP key from Secrets", func() {
+		const passphrase, keys = "example passphrase", "locked"
+		entity, err := openpgp.NewEntity("test", "", "test@example.com", nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		dataKey := make([]byte, 32)
+		_, _ = rand.Read(dataKey)
+		var message bytes.Buffer
+		armored, err := armor.Encode(&message, "PGP MESSAGE", nil)
+		Expect(err).NotTo(HaveOccurred())
+		plain, err := openpgp.Encrypt(armored, []*openpgp.Entity{entity}, nil, nil, nil)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = plain.Write(dataKey)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(plain.Close()).To(Succeed())
+		Expect(armored.Close()).To(Succeed())
+		master := &pgp.MasterKey{
+			Fingerprint:  fmt.Sprintf("%X", entity.PrimaryKey.Fingerprint),
+			EncryptedKey: message.String(),
+		}
+
+		Expect(entity.EncryptPrivateKeys([]byte(passphrase), nil)).To(Succeed())
+		var private bytes.Buffer
+		armored, err = armor.Encode(&private, openpgp.PrivateKeyType, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(entity.SerializePrivateWithoutSigning(armored, nil)).To(Succeed())
+		Expect(armored.Close()).To(Succeed())
+		Expect(k8sClient.Create(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: f.ns, Name: keys},
+			Data:       map[string][]byte{"private.asc": private.Bytes(), "phrase.txt": []byte(passphrase)},
+		})).To(Succeed())
+
+		sm := f.create("w", widgetManifest(appName, oneHost), func(sm *sopsv1alpha1.SopsManifest) {
+			sm.Manifest, sm.Sops = sealFor(widgetManifest(appName, oneHost), dataKey, master)
+			sm.Spec.Decryption = sopsv1alpha1.DecryptionSource{PGP: &sopsv1alpha1.PGPSource{
+				KeyRef:        sopsv1alpha1.SecretKeySelector{Name: keys, Key: "private.asc"},
+				PassphraseRef: &sopsv1alpha1.SecretKeySelector{Name: keys, Key: "phrase.txt"},
+			}}
+		})
+		apply(sm)
+		Expect(hostnames(live(widget(f.ns, appName)))).To(Equal([]string{oneHost}))
 	})
 
 	It("takes a bare stringData for an absent one", func() {
