@@ -22,7 +22,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	sopsv1alpha1 "github.com/maeshinshin/sops-manifest-operator/api/v1alpha1"
 )
@@ -105,6 +107,20 @@ var _ = Describe("Apply", func() {
 		apply(sm)
 		Expect(secret(f.ns, appName).Data).To(Equal(map[string][]byte{"a": []byte("one")}))
 	})
+
+	DescribeTable("refuses metadata that would make its own object somebody else's",
+		func(metadata, field string) {
+			sm := f.create("w", `{"apiVersion":"example.com/v1","kind":"Widget","metadata":{"name":"app",`+metadata+`}}`)
+			c := refuse(sm, sopsv1alpha1.ReasonInvalidManifest)
+			Expect(c.Message).To(And(ContainSubstring(field), ContainSubstring("remove it")))
+			w := widget(f.ns, appName)
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(w), w))).To(BeTrue())
+		},
+		Entry("a controller ownerReference", `"ownerReferences":[{"apiVersion":"v1","kind":"ConfigMap",`+
+			`"name":"other","uid":"other-uid","controller":true}]`, "manifest.metadata.ownerReferences"),
+		Entry("the tracking id of Argo CD", `"annotations":{"argocd.argoproj.io/tracking-id":"x:y"}`,
+			"argocd.argoproj.io/tracking-id"),
+	)
 
 	It("refuses stringData that does not hold strings as InvalidManifest", func() {
 		sm := f.create("s", secretManifest(`"stringData":{"a":1}`))

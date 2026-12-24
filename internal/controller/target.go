@@ -82,6 +82,13 @@ func (r *SopsManifestReconciler) decode(sm *sopsv1alpha1.SopsManifest, plaintext
 	if err := u.UnmarshalJSON(plaintext); err != nil {
 		return invalid("the manifest is not a Kubernetes object")
 	}
+	// Either of these would make the object somebody else's in the next reconcile.
+	if metav1.GetControllerOf(u) != nil {
+		return invalid("manifest.metadata.ownerReferences must not name a controller: remove it")
+	}
+	if _, tracked := u.GetAnnotations()[argoTrackingAnnotation]; tracked {
+		return invalid("manifest.metadata.annotations must not hold " + argoTrackingAnnotation + ": remove it")
+	}
 	// The identity the author was checked against is the one that is applied.
 	u.SetAPIVersion(ref.APIVersion)
 	u.SetKind(ref.Kind)
