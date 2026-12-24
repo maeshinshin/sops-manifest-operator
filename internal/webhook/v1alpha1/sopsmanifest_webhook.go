@@ -17,64 +17,148 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
 
+	authzv1 "k8s.io/api/authorization/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	sopsv1alpha1 "github.com/maeshinshin/sops-manifest-operator/api/v1alpha1"
 )
 
-// nolint:unused
-// log is for logging in this package.
-var sopsmanifestlog = logf.Log.WithName("sopsmanifest-resource")
-
 // SetupSopsManifestWebhookWithManager registers the webhook for SopsManifest in the manager.
 func SetupSopsManifestWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &sopsv1alpha1.SopsManifest{}).
-		WithValidator(&SopsManifestCustomValidator{}).
+		WithValidator(&SopsManifestCustomValidator{Client: mgr.GetClient(), Mapper: mgr.GetRESTMapper()}).
 		Complete()
 }
 
-// TODO(user): EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
-
-// TODO(user): change verbs to "verbs=create;update;delete" if you want to enable deletion validation.
-// NOTE: If you want to customise the 'path', use the flags '--defaulting-path' or '--validation-path'.
+// +kubebuilder:rbac:groups=authorization.k8s.io,resources=subjectaccessreviews,verbs=create
 // +kubebuilder:webhook:path=/validate-sops-maeshin-dev-v1alpha1-sopsmanifest,mutating=false,failurePolicy=fail,sideEffects=None,groups=sops.maeshin.dev,resources=sopsmanifests,verbs=create;update,versions=v1alpha1,name=vsopsmanifest-v1alpha1.kb.io,admissionReviewVersions=v1
 
-// SopsManifestCustomValidator struct is responsible for validating the SopsManifest resource
-// when it is created, updated, or deleted.
+// SopsManifestCustomValidator admits a SopsManifest only if its author could do by hand
+// what the operator will do for it.
 //
-// NOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods,
-// as this struct is used only for temporary operations and does not need to be deeply copied.
+// +kubebuilder:object:generate=false
 type SopsManifestCustomValidator struct {
-	// TODO(user): Add more fields as needed for validation
+	// Client creates the SubjectAccessReviews.
+	Client client.Client
+	Mapper meta.RESTMapper
 }
 
-// ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type SopsManifest.
-func (v *SopsManifestCustomValidator) ValidateCreate(_ context.Context, obj *sopsv1alpha1.SopsManifest) (admission.Warnings, error) {
-	sopsmanifestlog.Info("Validation for SopsManifest upon creation", "name", obj.GetName())
+// ValidateCreate checks the author's rights on the key Secrets and the target.
+func (v *SopsManifestCustomValidator) ValidateCreate(ctx context.Context, obj *sopsv1alpha1.SopsManifest) (admission.Warnings, error) {
+	return nil, v.authorize(ctx, obj)
+}
 
-	// TODO(user): fill in your validation logic upon object creation.
+// ValidateUpdate checks like ValidateCreate, unless nothing the operator acts on changed:
+// the operator itself updates finalizers and must not be stopped.
+func (v *SopsManifestCustomValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *sopsv1alpha1.SopsManifest) (admission.Warnings, error) {
+	if equality.Semantic.DeepEqual(oldObj.Spec, newObj.Spec) &&
+		sameJSON(oldObj.Manifest.Raw, newObj.Manifest.Raw) &&
+		sameJSON(oldObj.Sops.Raw, newObj.Sops.Raw) {
+		return nil, nil
+	}
+	return nil, v.authorize(ctx, newObj)
+}
 
+// ValidateDelete admits every deletion: the webhook is not registered for it.
+func (v *SopsManifestCustomValidator) ValidateDelete(context.Context, *sopsv1alpha1.SopsManifest) (admission.Warnings, error) {
 	return nil, nil
 }
 
-// ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type SopsManifest.
-func (v *SopsManifestCustomValidator) ValidateUpdate(_ context.Context, oldObj, newObj *sopsv1alpha1.SopsManifest) (admission.Warnings, error) {
-	sopsmanifestlog.Info("Validation for SopsManifest upon update", "name", newObj.GetName())
+// authorize reviews every right obj needs.
+func (v *SopsManifestCustomValidator) authorize(ctx context.Context, obj *sopsv1alpha1.SopsManifest) error {
+	req, err := admission.RequestFromContext(ctx)
+	if err != nil {
+		return err
+	}
+	user := req.UserInfo
+	extra := make(map[string]authzv1.ExtraValue, len(user.Extra))
+	for k, values := range user.Extra {
+		extra[k] = authzv1.ExtraValue(values)
+	}
+	need := func(verb string, r schema.GroupVersionResource, namespace, name string) error {
+		review := &authzv1.SubjectAccessReview{Spec: authzv1.SubjectAccessReviewSpec{
+			User: user.Username, UID: user.UID, Groups: user.Groups, Extra: extra,
+			ResourceAttributes: &authzv1.ResourceAttributes{
+				Verb: verb, Group: r.Group, Version: r.Version, Resource: r.Resource,
+				Namespace: namespace, Name: name,
+			},
+		}}
+		right := fmt.Sprintf("%s %s %q", verb, r.GroupResource(), name)
+		if namespace != "" {
+			right += fmt.Sprintf(" in namespace %q", namespace)
+		}
+		if err := v.Client.Create(ctx, review); err != nil {
+			return fmt.Errorf("checking permission to %s: %w", right, err)
+		}
+		if !review.Status.Allowed {
+			return errors.New("you need permission to " + right)
+		}
+		return nil
+	}
 
-	// TODO(user): fill in your validation logic upon object update.
+	secrets := schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+	for _, ref := range obj.KeyRefs() {
+		if err := need("get", secrets, ref.Namespace, ref.Name); err != nil {
+			return err
+		}
+	}
 
-	return nil, nil
+	target, err := obj.TargetReference()
+	if err != nil {
+		return err
+	}
+	unknown := fmt.Sprintf("apiVersion %q, kind %q", target.APIVersion, target.Kind)
+	gv, err := schema.ParseGroupVersion(target.APIVersion)
+	if err != nil {
+		return fmt.Errorf("unknown kind: %s", unknown)
+	}
+	mapping, err := v.Mapper.RESTMapping(schema.GroupKind{Group: gv.Group, Kind: target.Kind}, gv.Version)
+	if meta.IsNoMatchError(err) {
+		return fmt.Errorf("unknown kind: %s", unknown)
+	}
+	if err != nil {
+		return fmt.Errorf("looking up %s: %w", unknown, err)
+	}
+	if mapping.Scope.Name() == meta.RESTScopeNameRoot {
+		target.Namespace = ""
+	}
+
+	retain := obj.Spec.DeletionPolicy == sopsv1alpha1.DeletionPolicyRetain
+	// The name is set on create too: server-side apply, which the operator uses,
+	// is authorized that way, so resourceNames count as they do by hand.
+	verbs := []string{"create", "patch"}
+	if !retain {
+		verbs = append(verbs, "delete")
+	}
+	for _, verb := range verbs {
+		if err := need(verb, mapping.Resource, target.Namespace, target.Name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type SopsManifest.
-func (v *SopsManifestCustomValidator) ValidateDelete(_ context.Context, obj *sopsv1alpha1.SopsManifest) (admission.Warnings, error) {
-	sopsmanifestlog.Info("Validation for SopsManifest upon deletion", "name", obj.GetName())
-
-	// TODO(user): fill in your validation logic upon object deletion.
-
-	return nil, nil
+// sameJSON reports whether a and b are the same JSON value. Numbers are compared
+// as written, so that large integers do not collapse into one float.
+func sameJSON(a, b []byte) bool {
+	decode := func(raw []byte) (out any, err error) {
+		d := json.NewDecoder(bytes.NewReader(raw))
+		d.UseNumber()
+		return out, d.Decode(&out)
+	}
+	x, errX := decode(a)
+	y, errY := decode(b)
+	return errX == nil && errY == nil && reflect.DeepEqual(x, y)
 }

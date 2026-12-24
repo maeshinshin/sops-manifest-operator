@@ -13,6 +13,12 @@ rules:
   - list
   - watch
 - apiGroups:
+  - authorization.k8s.io
+  resources:
+  - subjectaccessreviews
+  verbs:
+  - create
+- apiGroups:
   - sops.maeshin.dev
   resources:
   - sopsmanifests
