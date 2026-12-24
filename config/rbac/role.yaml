@@ -5,12 +5,18 @@ metadata:
   name: manager-role
 rules:
 - apiGroups:
+  - ""
+  resources:
+  - secrets
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
   - sops.maeshin.dev
   resources:
   - sopsmanifests
   verbs:
-  - create
-  - delete
   - get
   - list
   - patch

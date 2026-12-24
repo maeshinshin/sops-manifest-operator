@@ -17,71 +17,111 @@ limitations under the License.
 package controller
 
 import (
-	"context"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	sopsv1alpha1 "github.com/maeshinshin/sops-manifest-operator/api/v1alpha1"
 )
 
-var _ = Describe("SopsManifest Controller", func() {
-	Context("When reconciling a resource", func() {
-		const (
-			resourceName      = "test-resource"
-			resourceNamespace = "default"
-		)
+var _ = Describe("Apply", func() {
+	var f *fixture
+	BeforeEach(func() { f = newFixture() })
 
-		ctx := context.Background()
+	It("applies a Secret with stringData folded into data and removes a key that left the manifest", func() {
+		sm := f.create("s", secretManifest("app",
+			`"type":"Opaque","data":{"a":"b25l"},"stringData":{"b":"two","c":"three"}`))
+		apply(sm)
+		got := secret(f.ns, "app")
+		Expect(got.Type).To(Equal(corev1.SecretTypeOpaque))
+		Expect(got.Data).To(Equal(map[string][]byte{"a": []byte("one"), "b": []byte("two"), "c": []byte("three")}))
+		Expect(sm.Status.Target).To(Equal(&sopsv1alpha1.TargetReference{
+			APIVersion: "v1", Kind: "Secret", Namespace: f.ns, Name: "app"}))
+		Expect(sm.Status.ObservedGeneration).To(Equal(sm.Generation))
 
-		typeNamespacedName := types.NamespacedName{
-			Name:      resourceName,
-			Namespace: resourceNamespace,
-		}
-		sopsmanifest := &sopsv1alpha1.SopsManifest{}
+		f.update(sm, secretManifest("app", `"type":"Opaque","stringData":{"b":"two"}`))
+		apply(sm)
+		Expect(secret(f.ns, "app").Data).To(Equal(map[string][]byte{"b": []byte("two")}))
+	})
 
-		BeforeEach(func() {
-			By("creating the custom resource for the Kind SopsManifest")
-			err := k8sClient.Get(ctx, typeNamespacedName, sopsmanifest)
-			if err != nil && errors.IsNotFound(err) {
-				resource := &sopsv1alpha1.SopsManifest{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      resourceName,
-						Namespace: resourceNamespace,
-					},
-					// TODO(user): Specify other spec details if needed.
-				}
-				Expect(k8sClient.Create(ctx, resource)).To(Succeed())
-			}
+	It("applies a Widget, repairs a hand edit and a hand deletion, and leaves other fields alone", func() {
+		sm := f.create("w", widgetManifest("app", "one.example.com"))
+		apply(sm)
+		w := live(widget(f.ns, "app"))
+		Expect(hostnames(w)).To(Equal([]string{"one.example.com"}))
+
+		Expect(unstructured.SetNestedStringSlice(w.Object, []string{"edited.example.com"}, "spec", "hostnames")).To(Succeed())
+		Expect(unstructured.SetNestedField(w.Object, "red", "spec", "color")).To(Succeed())
+		Expect(k8sClient.Update(ctx, w)).To(Succeed())
+		apply(sm)
+		w = live(widget(f.ns, "app"))
+		Expect(hostnames(w)).To(Equal([]string{"one.example.com"}))
+		Expect(w.Object["spec"]).To(HaveKeyWithValue("color", "red"))
+
+		Expect(k8sClient.Delete(ctx, w)).To(Succeed())
+		apply(sm)
+		Expect(hostnames(live(widget(f.ns, "app")))).To(Equal([]string{"one.example.com"}))
+	})
+
+	It("re-queues after 5 minutes and writes nothing when nothing changed", func() {
+		sm := f.create("w", widgetManifest("app", "one.example.com"))
+		apply(sm)
+		version, target := sm.ResourceVersion, live(widget(f.ns, "app")).GetResourceVersion()
+		result, err := reconcileWith(newReconciler(), sm)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(5 * time.Minute))
+		fetch(sm)
+		Expect(sm.ResourceVersion).To(Equal(version))
+		Expect(live(widget(f.ns, "app")).GetResourceVersion()).To(Equal(target))
+	})
+
+	It("reports a missing key Secret or key as KeyUnavailable", func() {
+		sm := f.create("w", widgetManifest("app", "one.example.com"), func(sm *sopsv1alpha1.SopsManifest) {
+			sm.Spec.Decryption.Age.KeyRef.Name = "absent"
 		})
-
-		AfterEach(func() {
-			// TODO(user): Cleanup logic after each test, like removing the resource instance.
-			resource := &sopsv1alpha1.SopsManifest{}
-			err := k8sClient.Get(ctx, typeNamespacedName, resource)
-			Expect(err).NotTo(HaveOccurred())
-
-			By("Cleanup the specific resource instance SopsManifest")
-			Expect(k8sClient.Delete(ctx, resource)).To(Succeed())
+		refuse(sm, sopsv1alpha1.ReasonKeyUnavailable)
+		f.update(sm, widgetManifest("app", "one.example.com"), func(sm *sopsv1alpha1.SopsManifest) {
+			sm.Spec.Decryption.Age.KeyRef.Name, sm.Spec.Decryption.Age.KeyRef.Key = keySecretName, "absent"
 		})
-		It("should successfully reconcile the resource", func() {
-			By("Reconciling the created resource")
-			controllerReconciler := &SopsManifestReconciler{
-				Client: k8sClient,
-				Scheme: k8sClient.Scheme(),
-			}
+		refuse(sm, sopsv1alpha1.ReasonKeyUnavailable)
+	})
 
-			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: typeNamespacedName,
-			})
-			Expect(err).NotTo(HaveOccurred())
-			// TODO(user): Add more specific assertions depending on your controller's reconciliation logic.
-			// Example: If you expect a certain status condition after reconciliation, verify it here.
-		})
+	It("reports a file the key cannot open as DecryptFailed", func() {
+		other := newFixture()
+		sm := other.build("w", widgetManifest("app", "one.example.com"))
+		sm.Namespace = f.ns
+		Expect(k8sClient.Create(ctx, sm)).To(Succeed())
+		refuse(sm, sopsv1alpha1.ReasonDecryptFailed)
+	})
+
+	It("refuses a manifest of another namespace as InvalidManifest", func() {
+		sm := f.create("w", `{"apiVersion":"example.com/v1","kind":"Widget","metadata":{"name":"app","namespace":"other"}}`)
+		refuse(sm, sopsv1alpha1.ReasonInvalidManifest)
+	})
+
+	It("refuses a manifest without a name as InvalidManifest", func() {
+		sm := f.create("w", `{"apiVersion":"example.com/v1","kind":"Widget","metadata":{}}`)
+		Expect(refuse(sm, sopsv1alpha1.ReasonInvalidManifest).Message).To(ContainSubstring("manifest.metadata.name"))
+	})
+
+	It("reports an unknown kind as ApplyFailed", func() {
+		sm := f.create("w", `{"apiVersion":"example.com/v1","kind":"Gadget","metadata":{"name":"app"}}`)
+		refuse(sm, sopsv1alpha1.ReasonApplyFailed)
+	})
+
+	It("reports a kind the operator has no rights on as NotPermitted and names both possible causes", func() {
+		sm := f.create("w", widgetManifest("app", "one.example.com"))
+		r := newReconciler()
+		r.Direct = limitedClient()
+		_, err := reconcileWith(r, sm)
+		Expect(err).To(HaveOccurred())
+		c := expectReady(sm, sopsv1alpha1.ReasonNotPermitted)
+		Expect(c.Message).To(And(ContainSubstring("widgets.example.com"), ContainSubstring("RBAC"),
+			ContainSubstring("admission")))
+		Expect(err.Error()).To(Equal(c.Message))
+		Expect(sm.Status.Target).To(BeNil())
 	})
 })

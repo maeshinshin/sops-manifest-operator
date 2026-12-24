@@ -18,44 +18,155 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	sopsv1alpha1 "github.com/maeshinshin/sops-manifest-operator/api/v1alpha1"
+	"github.com/maeshinshin/sops-manifest-operator/internal/decryption"
 )
+
+// resyncPeriod is how long a change by someone else to a target may stay.
+const resyncPeriod = 5 * time.Minute
 
 // SopsManifestReconciler reconciles a SopsManifest object
 type SopsManifestReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
+	// Direct reads SopsManifests and Secrets and reads and writes targets, never
+	// through a cache. SetupWithManager makes one if it is nil.
+	Direct client.Client
 }
 
-// +kubebuilder:rbac:groups=sops.maeshin.dev,resources=sopsmanifests,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=sops.maeshin.dev,resources=sopsmanifests,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=sops.maeshin.dev,resources=sopsmanifests/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=sops.maeshin.dev,resources=sopsmanifests/finalizers,verbs=update
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 
-// Reconcile is part of the main kubernetes reconciliation loop which aims to
-// move the current state of the cluster closer to the desired state.
-// TODO(user): Modify the Reconcile function to compare the state specified by
-// the SopsManifest object against the actual cluster state, and then
-// perform operations to make the cluster state reflect the state specified by
-// the user.
-//
-// For more details, check Reconcile and its Result here:
-// - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.24.1/pkg/reconcile
+// Reconcile decrypts the manifest of a SopsManifest and applies it.
+// The rights on the kinds it applies are granted by the chart, not here.
 func (r *SopsManifestReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	_ = logf.FromContext(ctx)
+	sm := &sopsv1alpha1.SopsManifest{}
+	if err := r.Direct.Get(ctx, req.NamespacedName, sm); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	stored := sm.Status.DeepCopy()
+	generation := sm.Generation
 
-	// TODO(user): your logic here
+	f := r.reconcile(ctx, sm, stored)
+	setReady(sm, generation, f)
+	if statusFailure := r.patchStatus(ctx, sm, stored); f == nil {
+		f = statusFailure
+	}
+	if f != nil {
+		// controller-runtime logs this: it holds the sentence of the operator only.
+		return ctrl.Result{}, errors.New(f.message)
+	}
+	return ctrl.Result{RequeueAfter: resyncPeriod}, nil
+}
 
-	return ctrl.Result{}, nil
+func (r *SopsManifestReconciler) reconcile(ctx context.Context, sm *sopsv1alpha1.SopsManifest,
+	stored *sopsv1alpha1.SopsManifestStatus) *failure {
+	t, f := r.resolve(sm)
+	if f != nil {
+		return f
+	}
+	u, f := r.decrypt(ctx, sm, t.ref)
+	if f != nil {
+		return f
+	}
+	current := emptyObject(t.ref)
+	if err := r.Direct.Get(ctx, client.ObjectKeyFromObject(current), current); client.IgnoreNotFound(err) != nil {
+		return apiFailure(err, t.resource, "reading")
+	}
+	// Recorded before the first apply, so that the object is never without a record.
+	if sm.Status.Target == nil {
+		sm.Status.Target = &t.ref
+		if f := r.patchStatus(ctx, sm, stored); f != nil {
+			return f
+		}
+	}
+	if err := r.apply(ctx, u); err != nil {
+		return apiFailure(err, t.resource, "applying")
+	}
+	sm.Status.Target = &t.ref
+	return nil
+}
+
+func (r *SopsManifestReconciler) decrypt(ctx context.Context, sm *sopsv1alpha1.SopsManifest,
+	ref sopsv1alpha1.TargetReference) (*unstructured.Unstructured, *failure) {
+	keys, f := r.loadKeys(ctx, sm)
+	if f != nil {
+		return nil, f
+	}
+	plaintext, err := decryption.Decrypt(ctx, sm.Manifest.Raw, sm.Sops.Raw, keys)
+	if err != nil {
+		var e *decryption.Error
+		reason := sopsv1alpha1.ReasonDecryptFailed
+		if errors.As(err, &e) && e.Kind == decryption.KindKey {
+			reason = sopsv1alpha1.ReasonKeyUnavailable
+		} else if errors.As(err, &e) && e.Kind == decryption.KindManifest {
+			reason = sopsv1alpha1.ReasonInvalidManifest
+		}
+		return nil, fail(reason, err.Error()) // a fixed sentence and a field path
+	}
+	return r.decode(sm, plaintext, ref)
+}
+
+func (r *SopsManifestReconciler) loadKeys(ctx context.Context,
+	sm *sopsv1alpha1.SopsManifest) (decryption.Keys, *failure) {
+	var keys decryption.Keys
+	var f *failure
+	read := func(selector *sopsv1alpha1.SecretKeySelector) []byte {
+		if f != nil {
+			return nil
+		}
+		name := types.NamespacedName{Namespace: sm.Namespace, Name: selector.Name}
+		if selector.Namespace != nil {
+			name.Namespace = *selector.Namespace
+		}
+		secret := &corev1.Secret{}
+		if err := r.Direct.Get(ctx, name, secret); err != nil {
+			f = fail(sopsv1alpha1.ReasonKeyUnavailable, "the key Secret "+name.String()+" cannot be read")
+			return nil
+		}
+		if len(secret.Data[selector.Key]) == 0 {
+			f = fail(sopsv1alpha1.ReasonKeyUnavailable,
+				"the key Secret "+name.String()+" has nothing under "+selector.Key)
+		}
+		return secret.Data[selector.Key]
+	}
+	if age := sm.Spec.Decryption.Age; age != nil {
+		keys.Age = read(&age.KeyRef)
+	}
+	if pgp := sm.Spec.Decryption.PGP; pgp != nil {
+		keys.PGP = read(&pgp.KeyRef)
+		if pgp.PassphraseRef != nil {
+			keys.Passphrase = read(pgp.PassphraseRef)
+		}
+	}
+	return keys, f
 }
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *SopsManifestReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.Direct == nil {
+		config := rest.CopyConfig(mgr.GetConfig())
+		// A warning of the API server or of an admission policy may quote a decrypted value.
+		config.WarningHandlerWithContext = rest.NoWarnings{}
+		direct, err := client.New(config, client.Options{Scheme: mgr.GetScheme(), Mapper: mgr.GetRESTMapper()})
+		if err != nil {
+			return err
+		}
+		r.Direct = direct
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&sopsv1alpha1.SopsManifest{}).
 		Named("sopsmanifest").
