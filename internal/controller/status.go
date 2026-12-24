@@ -68,8 +68,8 @@ func apiFailure(err error, gr schema.GroupResource, doing string) *failure {
 	if s.Details != nil {
 		var fields []string
 		for _, cause := range s.Details.Causes {
-			if cause.Field != "" && len(fields) < maxCauses {
-				fields = append(fields, cause.Field)
+			if field := safeField(cause.Field); field != "" && len(fields) < maxCauses {
+				fields = append(fields, field)
 			}
 		}
 		if len(fields) > 0 {
@@ -77,6 +77,14 @@ func apiFailure(err error, gr schema.GroupResource, doing string) *failure {
 		}
 	}
 	return fail(sopsv1alpha1.ReasonApplyFailed, message)
+}
+
+// safeField cuts a path before a selector that holds a value, like ports[protocol="TCP"].
+func safeField(path string) string {
+	if i := strings.IndexAny(path, `="`); i >= 0 {
+		return path[:max(strings.LastIndex(path[:i], "["), 0)]
+	}
+	return path
 }
 
 // setReady records the outcome of a reconcile of the given generation.
