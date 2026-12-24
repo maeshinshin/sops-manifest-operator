@@ -65,6 +65,11 @@ spec:
           - --health-probe-bind-address=:8081
         image: controller:latest
         name: manager
+        # Keep serving while the pod leaves the Service, so that admission calls are not refused.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         ports:
         - containerPort: 8081
           name: health
@@ -99,4 +104,4 @@ spec:
         volumeMounts: []
       volumes: []
       serviceAccountName: controller-manager
-      terminationGracePeriodSeconds: 10
+      terminationGracePeriodSeconds: 15

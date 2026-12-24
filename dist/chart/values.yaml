@@ -86,9 +86,10 @@ manager:
   ##
   # topologySpreadConstraints: []
 
-  ## Termination grace period seconds
+  ## Termination grace period seconds. It includes the 5 second preStop sleep,
+  ## in which the old pod keeps serving while it leaves the Service.
   ##
-  terminationGracePeriodSeconds: 10
+  terminationGracePeriodSeconds: 15
 
   ## Custom Deployment labels
   ##

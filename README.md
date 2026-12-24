@@ -51,8 +51,9 @@ so a change to an encrypted field appears as one ciphertext replacing another.
 
 ## Install
 
-[cert-manager](https://cert-manager.io/docs/installation/) is required: it
-issues the certificate of the validating webhook.
+Kubernetes 1.30 or newer and
+[cert-manager](https://cert-manager.io/docs/installation/) are required.
+cert-manager issues the certificate of the validating webhook.
 
 Until there is a release, build and push the image yourself and install the
 chart from this repository:
