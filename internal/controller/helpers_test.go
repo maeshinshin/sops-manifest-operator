@@ -44,7 +44,14 @@ import (
 	sopsv1alpha1 "github.com/maeshinshin/sops-manifest-operator/api/v1alpha1"
 )
 
-const keySecretName = "age-key"
+const (
+	keySecretName = "age-key"
+	// appName names the target of most specs.
+	appName = "app"
+	oneHost = "one.example.com"
+	absent  = "absent"
+	keyName = "keys.txt"
+)
 
 // fixture is a namespace of its own with an age key in it.
 type fixture struct {
@@ -69,7 +76,7 @@ func newFixture() *fixture {
 func (f *fixture) createKey() {
 	Expect(k8sClient.Create(ctx, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Namespace: f.ns, Name: keySecretName},
-		Data:       map[string][]byte{"keys.txt": []byte(f.identity.String())},
+		Data:       map[string][]byte{keyName: []byte(f.identity.String())},
 	})).To(Succeed())
 }
 
@@ -107,7 +114,7 @@ func (f *fixture) build(name, manifest string, mutate ...func(*sopsv1alpha1.Sops
 	sm := &sopsv1alpha1.SopsManifest{
 		ObjectMeta: metav1.ObjectMeta{Namespace: f.ns, Name: name},
 		Spec: sopsv1alpha1.SopsManifestSpec{Decryption: sopsv1alpha1.DecryptionSource{
-			Age: &sopsv1alpha1.AgeSource{KeyRef: sopsv1alpha1.SecretKeySelector{Name: keySecretName, Key: "keys.txt"}},
+			Age: &sopsv1alpha1.AgeSource{KeyRef: sopsv1alpha1.SecretKeySelector{Name: keySecretName, Key: keyName}},
 		}},
 	}
 	sm.Manifest, sm.Sops = f.seal(manifest)
@@ -174,7 +181,11 @@ func expectReady(sm *sopsv1alpha1.SopsManifest, reason string) *metav1.Condition
 	c := meta.FindStatusCondition(sm.Status.Conditions, sopsv1alpha1.ConditionReady)
 	Expect(c).NotTo(BeNil())
 	Expect(c.Reason).To(Equal(reason), c.Message)
-	Expect(c.Status == metav1.ConditionTrue).To(Equal(reason == sopsv1alpha1.ReasonApplied))
+	status := metav1.ConditionFalse
+	if reason == sopsv1alpha1.ReasonApplied {
+		status = metav1.ConditionTrue
+	}
+	Expect(c.Status).To(Equal(status))
 	return c
 }
 
@@ -202,8 +213,8 @@ func widgetManifest(name, hostname string) string {
 		`"},"spec":{"hostnames":["` + hostname + `"]}}`
 }
 
-func secretManifest(name, data string) string {
-	return `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"` + name + `"},` + data + `}`
+func secretManifest(data string) string {
+	return `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"` + appName + `"},` + data + `}`
 }
 
 func hostnames(u *unstructured.Unstructured) []string {

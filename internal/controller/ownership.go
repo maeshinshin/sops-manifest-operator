@@ -89,8 +89,8 @@ func (r *SopsManifestReconciler) takeOver(ctx context.Context, u *unstructured.U
 	}
 	var ops []map[string]any
 	if _, found := u.GetAnnotations()[corev1.LastAppliedConfigAnnotation]; found {
-		ops = append(ops, map[string]any{"op": "remove",
-			"path": "/metadata/annotations/kubectl.kubernetes.io~1last-applied-configuration"})
+		ops = append(ops, patchOp("remove",
+			"/metadata/annotations/kubectl.kubernetes.io~1last-applied-configuration", nil))
 	}
 	return r.patchManagedFields(ctx, u, u.GetManagedFields(), ops...)
 }
@@ -112,17 +112,21 @@ func (r *SopsManifestReconciler) dropCreateEntry(ctx context.Context, u *unstruc
 func (r *SopsManifestReconciler) patchManagedFields(ctx context.Context, u *unstructured.Unstructured,
 	entries []metav1.ManagedFieldsEntry, ops ...map[string]any) error {
 	if len(entries) > 0 {
-		ops = append(ops, map[string]any{"op": "replace", "path": "/metadata/managedFields", "value": entries})
+		ops = append(ops, patchOp("replace", "/metadata/managedFields", entries))
 	}
 	if len(ops) == 0 {
 		return nil
 	}
 	// A changed resourceVersion makes the server answer with a conflict.
-	ops = append(ops, map[string]any{"op": "replace", "path": "/metadata/resourceVersion",
-		"value": u.GetResourceVersion()})
+	ops = append(ops, patchOp("replace", "/metadata/resourceVersion", u.GetResourceVersion()))
 	patch, err := json.Marshal(ops)
 	if err != nil {
 		return err
 	}
 	return r.Direct.Patch(ctx, u, client.RawPatch(types.JSONPatchType, patch))
+}
+
+// patchOp is one operation of a JSON patch.
+func patchOp(op, path string, value any) map[string]any {
+	return map[string]any{"op": op, "path": path, "value": value}
 }

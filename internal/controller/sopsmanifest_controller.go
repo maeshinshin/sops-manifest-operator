@@ -27,13 +27,21 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	sopsv1alpha1 "github.com/maeshinshin/sops-manifest-operator/api/v1alpha1"
 	"github.com/maeshinshin/sops-manifest-operator/internal/decryption"
 )
+
+// keyRefIndex finds the SopsManifests that read a Secret.
+const keyRefIndex = "keyRefs"
 
 // resyncPeriod is how long a change by someone else to a target may stay.
 const resyncPeriod = 5 * time.Minute
@@ -45,6 +53,8 @@ type SopsManifestReconciler struct {
 	// Direct reads SopsManifests and Secrets and reads and writes targets, never
 	// through a cache. SetupWithManager makes one if it is nil.
 	Direct client.Client
+
+	rateLimiter workqueue.TypedRateLimiter[reconcile.Request] // nil is the default; tests slow it down
 }
 
 // +kubebuilder:rbac:groups=sops.maeshin.dev,resources=sopsmanifests,verbs=get;list;watch;update;patch
@@ -56,8 +66,10 @@ type SopsManifestReconciler struct {
 // The rights on the kinds it applies are granted by the chart, not here.
 func (r *SopsManifestReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	sm := &sopsv1alpha1.SopsManifest{}
-	if err := r.Direct.Get(ctx, req.NamespacedName, sm); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+	if err := r.Direct.Get(ctx, req.NamespacedName, sm); apierrors.IsNotFound(err) {
+		return ctrl.Result{}, nil
+	} else if err != nil {
+		return ctrl.Result{}, errors.New(apiFailure(err, sopsManifests, "reading").message)
 	}
 	stored := sm.Status.DeepCopy()
 	generation := sm.Generation
@@ -273,8 +285,37 @@ func (r *SopsManifestReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 		r.Direct = direct
 	}
+	err := mgr.GetFieldIndexer().IndexField(context.Background(), &sopsv1alpha1.SopsManifest{}, keyRefIndex,
+		func(o client.Object) []string {
+			refs := o.(*sopsv1alpha1.SopsManifest).KeyRefs()
+			names := make([]string, len(refs))
+			for i, ref := range refs {
+				names[i] = ref.String()
+			}
+			return names
+		})
+	if err != nil {
+		return err
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&sopsv1alpha1.SopsManifest{}).
 		Named("sopsmanifest").
+		WithOptions(controller.Options{RateLimiter: r.rateLimiter}).
+		// Metadata only: the cache never holds the content of a Secret.
+		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.requestsForSecret)).
 		Complete(r)
+}
+
+// requestsForSecret lists the SopsManifests that read a Secret.
+func (r *SopsManifestReconciler) requestsForSecret(ctx context.Context, secret client.Object) []reconcile.Request {
+	users := &sopsv1alpha1.SopsManifestList{}
+	if err := r.List(ctx, users, client.MatchingFields{keyRefIndex: client.ObjectKeyFromObject(secret).String()}); err != nil {
+		logf.FromContext(ctx).Error(err, "Cannot list the users of a key Secret")
+		return nil
+	}
+	requests := make([]reconcile.Request, len(users.Items))
+	for i := range users.Items {
+		requests[i].NamespacedName = client.ObjectKeyFromObject(&users.Items[i])
+	}
+	return requests
 }

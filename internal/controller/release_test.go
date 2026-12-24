@@ -40,7 +40,7 @@ var _ = Describe("Release", func() {
 	}
 	clusterManifest := func() string {
 		return `{"apiVersion":"example.com/v1","kind":"ClusterWidget","metadata":{"name":"` + cluster +
-			`"},"spec":{"hostnames":["one.example.com"]}}`
+			`"},"spec":{"hostnames":["` + oneHost + `"]}}`
 	}
 	exists := func(u *unstructured.Unstructured) bool {
 		GinkgoHelper()
@@ -58,12 +58,12 @@ var _ = Describe("Release", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(sm), sm))).To(BeTrue())
 	}
-	manifest := widgetManifest("app", "one.example.com")
+	manifest := widgetManifest(appName, oneHost)
 
 	It("gives a namespaced target with Delete an ownerReference and the SopsManifest no finalizer", func() {
 		sm := f.create("w", manifest)
 		apply(sm)
-		Expect(metav1.IsControlledBy(live(widget(f.ns, "app")), sm)).To(BeTrue())
+		Expect(metav1.IsControlledBy(live(widget(f.ns, appName)), sm)).To(BeTrue())
 		Expect(sm.Finalizers).To(BeEmpty())
 	})
 
@@ -74,7 +74,7 @@ var _ = Describe("Release", func() {
 		Expect(sm.Status.Target.Namespace).To(BeEmpty())
 		Expect(live(clusterWidget()).GetOwnerReferences()).To(BeEmpty())
 		f.update(sm, clusterManifest(), func(sm *sopsv1alpha1.SopsManifest) {
-			sm.Spec.Decryption.Age.KeyRef.Name = "absent"
+			sm.Spec.Decryption.Age.KeyRef.Name = absent
 		})
 		remove(sm)
 		Expect(exists(clusterWidget())).To(BeFalse())
@@ -95,14 +95,14 @@ var _ = Describe("Release", func() {
 		apply(w)
 		noKey := func(sm *sopsv1alpha1.SopsManifest) {
 			retain(sm)
-			sm.Spec.Decryption.Age.KeyRef.Name = "absent"
+			sm.Spec.Decryption.Age.KeyRef.Name = absent
 		}
 		f.update(c, clusterManifest(), noKey)
 		refuse(c, sopsv1alpha1.ReasonKeyUnavailable)
 		Expect(c.Finalizers).To(BeEmpty())
 		f.update(w, manifest, noKey)
 		refuse(w, sopsv1alpha1.ReasonKeyUnavailable)
-		Expect(live(widget(f.ns, "app")).GetOwnerReferences()).To(BeEmpty())
+		Expect(live(widget(f.ns, appName)).GetOwnerReferences()).To(BeEmpty())
 	})
 
 	It("finishes deletion when the cluster-scoped target is already gone", func() {
@@ -159,21 +159,21 @@ var _ = Describe("Release", func() {
 		f.update(sm, manifest)
 		apply(sm)
 		Expect(exists(clusterWidget())).To(BeFalse())
-		Expect(exists(widget(f.ns, "app"))).To(BeTrue())
+		Expect(exists(widget(f.ns, appName))).To(BeTrue())
 		Expect(sm.Status.Target.Kind).To(Equal("Widget"))
 		Expect(sm.Finalizers).To(BeEmpty())
-		f.update(sm, widgetManifest("next", "one.example.com"))
+		f.update(sm, widgetManifest("next", oneHost))
 		apply(sm)
-		Expect(exists(widget(f.ns, "app"))).To(BeFalse())
+		Expect(exists(widget(f.ns, appName))).To(BeFalse())
 		Expect(exists(widget(f.ns, "next"))).To(BeTrue())
 	})
 
 	It("keeps the old target without its label and ownerReference under Retain", func() {
 		sm := f.create("w", manifest, retain)
 		apply(sm)
-		f.update(sm, widgetManifest("next", "one.example.com"))
+		f.update(sm, widgetManifest("next", oneHost))
 		apply(sm)
-		old := live(widget(f.ns, "app"))
+		old := live(widget(f.ns, appName))
 		Expect(old.GetLabels()).NotTo(HaveKey(ownerLabel))
 		Expect(old.GetOwnerReferences()).To(BeEmpty())
 		Expect(sm.Status.Target.Name).To(Equal("next"))
@@ -184,9 +184,9 @@ var _ = Describe("Release", func() {
 		apply(sm)
 		taken := widget(f.ns, "taken")
 		Expect(k8sClient.Create(ctx, taken)).To(Succeed())
-		f.update(sm, widgetManifest("taken", "one.example.com"))
+		f.update(sm, widgetManifest("taken", oneHost))
 		refuse(sm, sopsv1alpha1.ReasonConflict)
-		Expect(exists(widget(f.ns, "app"))).To(BeTrue())
+		Expect(exists(widget(f.ns, appName))).To(BeTrue())
 		Expect(sm.Status.Target.Name).To(Equal("app"))
 	})
 
@@ -196,11 +196,11 @@ var _ = Describe("Release", func() {
 		// The record names the same object in another version of its API.
 		sm.Status.Target.APIVersion = "example.com/v0"
 		Expect(k8sClient.Status().Update(ctx, sm)).To(Succeed())
-		before := live(widget(f.ns, "app")).GetUID()
+		before := live(widget(f.ns, appName)).GetUID()
 		r := newReconciler()
 		r.Direct = &sameObject{Client: k8sClient}
 		_, err := reconcileWith(r, sm)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(live(widget(f.ns, "app")).GetUID()).To(Equal(before))
+		Expect(live(widget(f.ns, appName)).GetUID()).To(Equal(before))
 	})
 })

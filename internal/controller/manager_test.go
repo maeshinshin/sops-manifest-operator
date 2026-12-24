@@ -1,0 +1,213 @@
+/*
+Copyright 2026 maeshinshin.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"sync"
+	"time"
+
+	"filippo.io/age"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	admissionv1 "k8s.io/api/admissionregistration/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/workqueue"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	sopsv1alpha1 "github.com/maeshinshin/sops-manifest-operator/api/v1alpha1"
+)
+
+// startManager runs the controller the way main does, watching one namespace.
+// Its back-off is longer than any spec, so that only a watch can recover.
+func startManager(namespace string) *SopsManifestReconciler {
+	GinkgoHelper()
+	skip := true
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+		Scheme:     k8sClient.Scheme(),
+		Metrics:    metricsserver.Options{BindAddress: "0"},
+		Cache:      cache.Options{DefaultNamespaces: map[string]cache.Config{namespace: {}}},
+		Controller: config.Controller{SkipNameValidation: &skip},
+	})
+	Expect(err).NotTo(HaveOccurred())
+	r := &SopsManifestReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
+		rateLimiter: workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](time.Hour, time.Hour)}
+	Expect(r.SetupWithManager(mgr)).To(Succeed())
+	running, stop := context.WithCancel(ctx)
+	var done sync.WaitGroup
+	done.Add(1)
+	go func() {
+		defer GinkgoRecover()
+		defer done.Done()
+		Expect(mgr.Start(running)).To(Succeed())
+	}()
+	DeferCleanup(func() {
+		stop()
+		done.Wait()
+	})
+	Expect(mgr.GetCache().WaitForCacheSync(running)).To(BeTrue())
+	return r
+}
+
+func reasonOf(sm *sopsv1alpha1.SopsManifest) func() string {
+	return func() string {
+		fetch(sm)
+		if c := meta.FindStatusCondition(sm.Status.Conditions, sopsv1alpha1.ConditionReady); c != nil &&
+			c.ObservedGeneration == sm.Generation {
+			return c.Reason
+		}
+		return ""
+	}
+}
+
+var _ = Describe("Manager", func() {
+	var f *fixture
+	BeforeEach(func() { f = newFixture() })
+
+	It("recovers when the key Secret appears after the SopsManifest", func() {
+		Expect(k8sClient.Delete(ctx, secret(f.ns, keySecretName))).To(Succeed())
+		startManager(f.ns)
+		sm := f.create("w", widgetManifest(appName, oneHost))
+		Eventually(reasonOf(sm)).WithTimeout(10 * time.Second).Should(Equal(sopsv1alpha1.ReasonKeyUnavailable))
+		Consistently(reasonOf(sm)).WithTimeout(time.Second).Should(Equal(sopsv1alpha1.ReasonKeyUnavailable))
+		f.createKey()
+		Eventually(reasonOf(sm)).WithTimeout(10 * time.Second).Should(Equal(sopsv1alpha1.ReasonApplied))
+	})
+
+	It("re-queues only the users of a changed key Secret", func() {
+		r := startManager(f.ns)
+		user := f.create("user", widgetManifest(appName, oneHost))
+		Expect(k8sClient.Create(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: f.ns, Name: "other-key"},
+			Data:       map[string][]byte{keyName: []byte(f.identity.String())},
+		})).To(Succeed())
+		other := f.create("other", widgetManifest("second", oneHost),
+			func(sm *sopsv1alpha1.SopsManifest) { sm.Spec.Decryption.Age.KeyRef.Name = "other-key" })
+		Eventually(reasonOf(user)).Should(Equal(sopsv1alpha1.ReasonApplied))
+		Eventually(reasonOf(other)).Should(Equal(sopsv1alpha1.ReasonApplied))
+
+		changed := secret(f.ns, keySecretName)
+		Eventually(func() []reconcile.Request { return r.requestsForSecret(ctx, changed) }).Should(Equal(
+			[]reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: f.ns, Name: "user"}}}))
+
+		wrong, err := age.GenerateX25519Identity()
+		Expect(err).NotTo(HaveOccurred())
+		changed.Data[keyName] = []byte(wrong.String())
+		Expect(k8sClient.Update(ctx, changed)).To(Succeed())
+		Eventually(reasonOf(user)).WithTimeout(10 * time.Second).Should(Equal(sopsv1alpha1.ReasonDecryptFailed))
+	})
+
+	It("never shows a value that the API server quotes in a rejection", func() {
+		const value, second = "Leaked_Value_one", "Leaked_Value_two"
+		startManager(f.ns)
+		// The first is refused on create, the second on apply to an existing object.
+		sm := f.create("w", widgetManifest(appName, value))
+		Eventually(reasonOf(sm)).Should(Equal(sopsv1alpha1.ReasonApplyFailed))
+		f.update(sm, widgetManifest(appName, oneHost))
+		Eventually(reasonOf(sm)).Should(Equal(sopsv1alpha1.ReasonApplied))
+		f.update(sm, widgetManifest(appName, second))
+		Eventually(reasonOf(sm)).Should(Equal(sopsv1alpha1.ReasonApplyFailed))
+
+		_, err := reconcileWith(newReconciler(), sm)
+		Expect(err).To(HaveOccurred())
+		c := expectReady(sm, sopsv1alpha1.ReasonApplyFailed)
+		Expect(c.Message).To(And(ContainSubstring("Invalid"), ContainSubstring("spec.hostnames[0]")))
+		Expect(err.Error()).To(Equal(c.Message))
+		// The logger did see the failures.
+		Eventually(func() string { return string(logs.Contents()) }).Should(ContainSubstring(c.Message))
+		Expect(string(logs.Contents())).NotTo(Or(ContainSubstring(value), ContainSubstring(second)))
+		status, err := json.Marshal(sm.Status)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(status)).NotTo(ContainSubstring(second))
+	})
+
+	It("does not log a warning of the API server that quotes a value", func() {
+		const value = "quoted-by-a-warning.example.com"
+		fail := admissionv1.Fail
+		policy := &admissionv1.ValidatingAdmissionPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: f.ns},
+			Spec: admissionv1.ValidatingAdmissionPolicySpec{
+				FailurePolicy: &fail,
+				MatchConstraints: &admissionv1.MatchResources{
+					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: f.ns}},
+					ResourceRules: []admissionv1.NamedRuleWithOperations{{RuleWithOperations: admissionv1.RuleWithOperations{
+						Operations: []admissionv1.OperationType{admissionv1.Create, admissionv1.Update},
+						Rule: admissionv1.Rule{APIGroups: []string{"example.com"}, APIVersions: []string{"v1"},
+							Resources: []string{"widgets"}},
+					}}},
+				},
+				Validations: []admissionv1.Validation{{Expression: "false",
+					MessageExpression: "'saw ' + object.spec.hostnames[0]"}},
+			},
+		}
+		binding := &admissionv1.ValidatingAdmissionPolicyBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: f.ns},
+			Spec: admissionv1.ValidatingAdmissionPolicyBindingSpec{PolicyName: f.ns,
+				ValidationActions: []admissionv1.ValidationAction{admissionv1.Warn}},
+		}
+		Expect(k8sClient.Create(ctx, policy)).To(Succeed())
+		Expect(k8sClient.Create(ctx, binding)).To(Succeed())
+		DeferCleanup(func() {
+			Expect(k8sClient.Delete(ctx, binding)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, policy)).To(Succeed())
+		})
+		var warned warnings
+		listening := rest.CopyConfig(cfg)
+		listening.WarningHandler = &warned
+		probe, err := client.New(listening, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func() string {
+			w := widget(f.ns, "probe")
+			w.Object["spec"] = map[string]any{"hostnames": []any{"probe.example.com"}}
+			Expect(probe.Create(ctx, w, client.DryRunAll)).To(Succeed())
+			return warned.String()
+		}).WithTimeout(30 * time.Second).Should(ContainSubstring("saw probe.example.com"))
+
+		startManager(f.ns)
+		sm := f.create("w", widgetManifest(appName, value))
+		Eventually(reasonOf(sm)).Should(Equal(sopsv1alpha1.ReasonApplied))
+		Expect(string(logs.Contents())).NotTo(ContainSubstring(value))
+	})
+})
+
+// warnings collects the warnings of the API server.
+type warnings struct {
+	mu   sync.Mutex
+	text string
+}
+
+func (w *warnings) HandleWarningHeader(_ int, _, text string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.text += text + "\n"
+}
+
+func (w *warnings) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.text
+}

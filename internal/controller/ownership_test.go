@@ -35,7 +35,7 @@ var _ = Describe("Ownership", func() {
 
 	// existing creates a Widget that somebody else made.
 	existing := func(mutate ...func(*unstructured.Unstructured)) *unstructured.Unstructured {
-		w := widget(f.ns, "app")
+		w := widget(f.ns, appName)
 		Expect(unstructured.SetNestedStringSlice(w.Object, []string{"theirs.example.com"}, "spec", "hostnames")).To(Succeed())
 		for _, m := range mutate {
 			m(w)
@@ -47,23 +47,23 @@ var _ = Describe("Ownership", func() {
 	expectConflict := func(sm *sopsv1alpha1.SopsManifest, before *unstructured.Unstructured) {
 		GinkgoHelper()
 		refuse(sm, sopsv1alpha1.ReasonConflict)
-		Expect(live(widget(f.ns, "app")).GetResourceVersion()).To(Equal(before.GetResourceVersion()))
+		Expect(live(widget(f.ns, appName)).GetResourceVersion()).To(Equal(before.GetResourceVersion()))
 		Expect(sm.Status.Target).To(BeNil())
 	}
-	manifest := widgetManifest("app", "one.example.com")
+	manifest := widgetManifest(appName, oneHost)
 
 	It("updates an object it created, which carries its label and its ownerReference", func() {
 		sm := f.create("w", manifest)
 		apply(sm)
-		w := live(widget(f.ns, "app"))
+		w := live(widget(f.ns, appName))
 		Expect(w.GetLabels()).To(HaveKeyWithValue(ownerLabel, string(sm.UID)))
 		Expect(metav1.IsControlledBy(w, sm)).To(BeTrue())
 		for _, entry := range w.GetManagedFields() {
 			Expect(entry.Operation).To(Equal(metav1.ManagedFieldsOperationApply))
 		}
-		f.update(sm, widgetManifest("app", "two.example.com"))
+		f.update(sm, widgetManifest(appName, "two.example.com"))
 		apply(sm)
-		Expect(hostnames(live(widget(f.ns, "app")))).To(Equal([]string{"two.example.com"}))
+		Expect(hostnames(live(widget(f.ns, appName)))).To(Equal([]string{"two.example.com"}))
 	})
 
 	It("reports Conflict for an unowned object without adopt and leaves it untouched", func() {
@@ -75,8 +75,8 @@ var _ = Describe("Ownership", func() {
 		existing()
 		sm := f.create("w", manifest, adopt)
 		apply(sm)
-		w := live(widget(f.ns, "app"))
-		Expect(hostnames(w)).To(Equal([]string{"one.example.com"}))
+		w := live(widget(f.ns, appName))
+		Expect(hostnames(w)).To(Equal([]string{oneHost}))
 		Expect(w.GetLabels()).To(HaveKeyWithValue(ownerLabel, string(sm.UID)))
 	})
 
@@ -84,16 +84,16 @@ var _ = Describe("Ownership", func() {
 	kubectlSecret := func() *corev1.Secret {
 		return &corev1.Secret{
 			TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
-			ObjectMeta: metav1.ObjectMeta{Namespace: f.ns, Name: "app",
+			ObjectMeta: metav1.ObjectMeta{Namespace: f.ns, Name: appName,
 				Annotations: map[string]string{lastApplied: `{"data":{"old":"b2xk"}}`}},
 			Data: map[string][]byte{"a": []byte("one"), "old": []byte("old")},
 		}
 	}
 	expectDropped := func() {
 		GinkgoHelper()
-		sm := f.create("s", secretManifest("app", `"stringData":{"a":"one"}`), adopt)
+		sm := f.create("s", secretManifest(`"stringData":{"a":"one"}`), adopt)
 		apply(sm)
-		got := secret(f.ns, "app")
+		got := secret(f.ns, appName)
 		Expect(got.Data).To(Equal(map[string][]byte{"a": []byte("one")}))
 		Expect(got.Annotations).NotTo(HaveKey(lastApplied))
 	}
@@ -106,7 +106,7 @@ var _ = Describe("Ownership", func() {
 	}
 
 	It("drops a field that kubectl apply --server-side left on an adopted object", func() {
-		u := object("v1", "Secret", f.ns, "app")
+		u := object("v1", "Secret", f.ns, appName)
 		u.SetAnnotations(map[string]string{lastApplied: `{}`})
 		u.Object["data"] = map[string]any{"a": "b25l", "old": "b2xk"}
 		Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(u), client.FieldOwner("kubectl"))).To(Succeed())
@@ -154,23 +154,23 @@ var _ = Describe("Ownership", func() {
 		_, err := reconcileWith(r, sm)
 		Expect(err).To(HaveOccurred())
 		expectReady(sm, sopsv1alpha1.ReasonApplyFailed)
-		Expect(hostnames(live(widget(f.ns, "app")))).To(Equal([]string{"theirs.example.com"}))
+		Expect(hostnames(live(widget(f.ns, appName)))).To(Equal([]string{"theirs.example.com"}))
 	})
 
 	It("does not overwrite an object that changes after the ownership check", func() {
 		existing()
 		sm := f.create("w", manifest, adopt)
 		apply(sm)
-		f.update(sm, widgetManifest("app", "two.example.com"))
+		f.update(sm, widgetManifest(appName, "two.example.com"))
 		r := newReconciler()
 		r.Direct = &interfering{Client: k8sClient, beforeWrite: func() {
-			w := live(widget(f.ns, "app"))
+			w := live(widget(f.ns, appName))
 			w.SetAnnotations(map[string]string{"argocd.argoproj.io/tracking-id": "app"})
 			Expect(k8sClient.Update(ctx, w)).To(Succeed())
 		}}
 		_, err := reconcileWith(r, sm)
 		Expect(err).To(HaveOccurred())
 		expectReady(sm, sopsv1alpha1.ReasonApplyFailed)
-		Expect(hostnames(live(widget(f.ns, "app")))).To(Equal([]string{"one.example.com"}))
+		Expect(hostnames(live(widget(f.ns, appName)))).To(Equal([]string{oneHost}))
 	})
 })

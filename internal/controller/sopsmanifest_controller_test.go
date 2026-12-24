@@ -32,66 +32,82 @@ var _ = Describe("Apply", func() {
 	BeforeEach(func() { f = newFixture() })
 
 	It("applies a Secret with stringData folded into data and removes a key that left the manifest", func() {
-		sm := f.create("s", secretManifest("app",
+		sm := f.create("s", secretManifest(
 			`"type":"Opaque","data":{"a":"b25l"},"stringData":{"b":"two","c":"three"}`))
 		apply(sm)
-		got := secret(f.ns, "app")
+		got := secret(f.ns, appName)
 		Expect(got.Type).To(Equal(corev1.SecretTypeOpaque))
 		Expect(got.Data).To(Equal(map[string][]byte{"a": []byte("one"), "b": []byte("two"), "c": []byte("three")}))
 		Expect(sm.Status.Target).To(Equal(&sopsv1alpha1.TargetReference{
-			APIVersion: "v1", Kind: "Secret", Namespace: f.ns, Name: "app"}))
+			APIVersion: "v1", Kind: "Secret", Namespace: f.ns, Name: appName}))
 		Expect(sm.Status.ObservedGeneration).To(Equal(sm.Generation))
 
-		f.update(sm, secretManifest("app", `"type":"Opaque","stringData":{"b":"two"}`))
+		f.update(sm, secretManifest(`"type":"Opaque","stringData":{"b":"two"}`))
 		apply(sm)
-		Expect(secret(f.ns, "app").Data).To(Equal(map[string][]byte{"b": []byte("two")}))
+		Expect(secret(f.ns, appName).Data).To(Equal(map[string][]byte{"b": []byte("two")}))
 	})
 
 	It("applies a Widget, repairs a hand edit and a hand deletion, and leaves other fields alone", func() {
-		sm := f.create("w", widgetManifest("app", "one.example.com"))
+		sm := f.create("w", widgetManifest(appName, oneHost))
 		apply(sm)
-		w := live(widget(f.ns, "app"))
-		Expect(hostnames(w)).To(Equal([]string{"one.example.com"}))
+		w := live(widget(f.ns, appName))
+		Expect(hostnames(w)).To(Equal([]string{oneHost}))
 
 		Expect(unstructured.SetNestedStringSlice(w.Object, []string{"edited.example.com"}, "spec", "hostnames")).To(Succeed())
 		Expect(unstructured.SetNestedField(w.Object, "red", "spec", "color")).To(Succeed())
 		Expect(k8sClient.Update(ctx, w)).To(Succeed())
 		apply(sm)
-		w = live(widget(f.ns, "app"))
-		Expect(hostnames(w)).To(Equal([]string{"one.example.com"}))
+		w = live(widget(f.ns, appName))
+		Expect(hostnames(w)).To(Equal([]string{oneHost}))
 		Expect(w.Object["spec"]).To(HaveKeyWithValue("color", "red"))
 
 		Expect(k8sClient.Delete(ctx, w)).To(Succeed())
 		apply(sm)
-		Expect(hostnames(live(widget(f.ns, "app")))).To(Equal([]string{"one.example.com"}))
+		Expect(hostnames(live(widget(f.ns, appName)))).To(Equal([]string{oneHost}))
 	})
 
 	It("re-queues after 5 minutes and writes nothing when nothing changed", func() {
-		sm := f.create("w", widgetManifest("app", "one.example.com"))
+		sm := f.create("w", widgetManifest(appName, oneHost))
 		apply(sm)
-		version, target := sm.ResourceVersion, live(widget(f.ns, "app")).GetResourceVersion()
+		version, target := sm.ResourceVersion, live(widget(f.ns, appName)).GetResourceVersion()
 		result, err := reconcileWith(newReconciler(), sm)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.RequeueAfter).To(Equal(5 * time.Minute))
 		fetch(sm)
 		Expect(sm.ResourceVersion).To(Equal(version))
-		Expect(live(widget(f.ns, "app")).GetResourceVersion()).To(Equal(target))
+		Expect(live(widget(f.ns, appName)).GetResourceVersion()).To(Equal(target))
 	})
 
 	It("reports a missing key Secret or key as KeyUnavailable", func() {
-		sm := f.create("w", widgetManifest("app", "one.example.com"), func(sm *sopsv1alpha1.SopsManifest) {
-			sm.Spec.Decryption.Age.KeyRef.Name = "absent"
+		sm := f.create("w", widgetManifest(appName, oneHost), func(sm *sopsv1alpha1.SopsManifest) {
+			sm.Spec.Decryption.Age.KeyRef.Name = absent
 		})
 		refuse(sm, sopsv1alpha1.ReasonKeyUnavailable)
-		f.update(sm, widgetManifest("app", "one.example.com"), func(sm *sopsv1alpha1.SopsManifest) {
-			sm.Spec.Decryption.Age.KeyRef.Name, sm.Spec.Decryption.Age.KeyRef.Key = keySecretName, "absent"
+		f.update(sm, widgetManifest(appName, oneHost), func(sm *sopsv1alpha1.SopsManifest) {
+			sm.Spec.Decryption.Age.KeyRef.Name, sm.Spec.Decryption.Age.KeyRef.Key = keySecretName, absent
 		})
 		refuse(sm, sopsv1alpha1.ReasonKeyUnavailable)
+	})
+
+	It("reports a missing PGP key or passphrase Secret as KeyUnavailable", func() {
+		sm := f.create("w", widgetManifest(appName, oneHost), func(sm *sopsv1alpha1.SopsManifest) {
+			sm.Spec.Decryption = sopsv1alpha1.DecryptionSource{PGP: &sopsv1alpha1.PGPSource{
+				KeyRef:        sopsv1alpha1.SecretKeySelector{Name: keySecretName, Key: keyName},
+				PassphraseRef: &sopsv1alpha1.SecretKeySelector{Name: "passphrase", Key: "p"},
+			}}
+		})
+		Expect(refuse(sm, sopsv1alpha1.ReasonKeyUnavailable).Message).To(ContainSubstring(f.ns + "/passphrase"))
+		Expect(sm.KeyRefs()).To(HaveLen(2))
+	})
+
+	It("refuses stringData that does not hold strings as InvalidManifest", func() {
+		sm := f.create("s", secretManifest(`"stringData":{"a":1}`))
+		refuse(sm, sopsv1alpha1.ReasonInvalidManifest)
 	})
 
 	It("reports a file the key cannot open as DecryptFailed", func() {
 		other := newFixture()
-		sm := other.build("w", widgetManifest("app", "one.example.com"))
+		sm := other.build("w", widgetManifest(appName, oneHost))
 		sm.Namespace = f.ns
 		Expect(k8sClient.Create(ctx, sm)).To(Succeed())
 		refuse(sm, sopsv1alpha1.ReasonDecryptFailed)
@@ -113,7 +129,7 @@ var _ = Describe("Apply", func() {
 	})
 
 	It("reports a kind the operator has no rights on as NotPermitted and names both possible causes", func() {
-		sm := f.create("w", widgetManifest("app", "one.example.com"))
+		sm := f.create("w", widgetManifest(appName, oneHost))
 		r := newReconciler()
 		r.Direct = limitedClient()
 		_, err := reconcileWith(r, sm)
