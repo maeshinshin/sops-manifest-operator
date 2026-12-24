@@ -2,9 +2,12 @@
 # Ignore everything by default and re-include only needed files
 **
 
-# Re-include Go source files (but not *_test.go)
-!**/*.go
+# Re-include the Go source directories (but not tests)
+!api
+!cmd
+!internal
 **/*_test.go
+**/testdata
 
 # Re-include Go module files
 !go.mod
