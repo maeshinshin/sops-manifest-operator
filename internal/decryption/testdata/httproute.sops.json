@@ -1,0 +1,42 @@
+{
+	"apiVersion": "sops.maeshin.dev/v1alpha1",
+	"kind": "SopsManifest",
+	"metadata": {
+		"name": "web"
+	},
+	"manifest": {
+		"apiVersion": "gateway.networking.k8s.io/v1",
+		"kind": "HTTPRoute",
+		"metadata": {
+			"name": "web"
+		},
+		"spec": {
+			"hostnames": [
+				"ENC[AES256_GCM,data:GgtROw1tIJWC0nvy4Wwg,iv:zWSHf2RsakV5EXNOjce5cNoW7/WUPHTlf/k6heS57Es=,tag:nBW+GXbUCMhEaH/Jjx8tLQ==,type:str]"
+			],
+			"rules": [
+				{
+					"backendRefs": [
+						{
+							"name": "web",
+							"port": 80
+						}
+					]
+				}
+			]
+		}
+	},
+	"sops": {
+		"age": [
+			{
+				"enc": "-----BEGIN AGE ENCRYPTED FILE-----\nYWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBHVTA4U3pHTURhak5JNmFT\naThDcXVpMWJEbnVGUHVDOGc5OVJ2NlhMK3pNCkhpWTY3WEZpdXpGbXBNZGJ1NUhI\ndXdaUmVjVFRldGY3dFBYaFIweGp0b1kKLS0tIGZKZHNPZktRcDFyc2tmZUMzRlRn\nMWFtUHRpVXU1ZzNENTZkejFkMEVkS2cKEkFJVbPqumYPhmReQ7Fnn1J32bRmOYwi\n6rtiD9C+IWTpE2F1MNzkweD3aZW8pFldTYpauctTval3vwFI3bsmmg==\n-----END AGE ENCRYPTED FILE-----\n",
+				"recipient": "age1lcjc33sxpmyqvva5gdgngnrlj8maz2c0zyz27tsg5hvcypdm952s3zqdrf"
+			}
+		],
+		"encrypted_regex": "^(data|stringData|hostnames)$",
+		"lastmodified": "2026-12-24T10:37:01Z",
+		"mac": "ENC[AES256_GCM,data:lzXfuTWmo29SvUc/PirVNWFoAZC+YwJnhPh+vlhDB0KC9G5h7dca8CM2MTM4C2gRc+4uM8OPDE0yz7H+PtCPnuAOLgW30aY9ppV5ax71dn69av2Phz4yjRVgLKA6Toir3VH70GlPCSF1n1bRQZPWECxQTP1X9eD03L0/m++0lCU=,iv:F1xhZ/P/+VvJIK/OiNftzrIIPvqbzsKpHAHwwcy8HT4=,tag:2SPHf2GRNEjIFca2eJmVOQ==,type:str]",
+		"mac_only_encrypted": true,
+		"version": "3.13.3"
+	}
+}
