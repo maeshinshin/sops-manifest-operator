@@ -162,8 +162,9 @@ Set exactly one of `age` and `pgp`. A `keyRef` or `passphraseRef` has `name`,
 ## Behaviour
 
 - The target is applied again every 5 minutes, so hand edits and deletions are
-  undone. Only the fields in `manifest` are owned; other fields are left alone.
-  Field conflicts are forced.
+  undone. Only the fields in `manifest` are owned. Field conflicts are forced.
+  Other fields are left alone, except when
+  [an existing object is taken over](#existing-objects).
 - A Secret's `stringData` is applied as `data`.
 - When the target changes (another kind or name), the new one is applied first
   and the old one is then handled by `deletionPolicy`. Until that has happened,
@@ -203,8 +204,14 @@ tracking annotation is refused as `InvalidManifest`.
 
 "Tracked by Argo CD" means it has the `argocd.argoproj.io/tracking-id`
 annotation. An object whose `SopsManifest` no longer exists counts as
-unmanaged. Taking over an object created with `kubectl apply` also takes over
-the fields that command owned.
+unmanaged.
+
+**Taking over an object can remove fields from it.** The operator also takes over
+the fields that were set with `kubectl create`, `kubectl apply` or `kubectl edit`,
+or by an earlier `SopsManifest`, and **removes those that are not in
+`manifest`**. Put everything you want to keep into `manifest` first. For
+example, if a Secret made with `kubectl create secret` has the keys `a` and `b`
+and `manifest` has only `a`, the key `b` is deleted.
 
 ## Rights
 
@@ -460,8 +467,11 @@ These steps move an object that Argo CD already manages, without pruning it.
    [`argocd.argoproj.io/sync-options: Prune=false`](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-options/#no-prune-resources)
    to the object. Sync, and check that the live object has it.
 2. In one commit, replace the object in Git by a `SopsManifest` with
-   `adopt: true`. Sync. Argo CD does not prune the old object, and reports the
-   application as `OutOfSync`. The `SopsManifest` reports `Conflict`.
+   `adopt: true`. Its `manifest` must hold every key and field you want to keep:
+   those that were set with `kubectl create`, `apply` or `edit` and are not in it
+   are [removed](#existing-objects). Sync. Argo CD does not prune the old object,
+   and reports the application as `OutOfSync`. The `SopsManifest` reports
+   `Conflict`.
 3. Remove the
    [tracking annotation](https://argo-cd.readthedocs.io/en/stable/user-guide/resource_tracking/)
    from the live object:
