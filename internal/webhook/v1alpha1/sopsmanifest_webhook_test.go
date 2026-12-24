@@ -302,6 +302,29 @@ var _ = Describe("SopsManifest Webhook", func() {
 				"manifest.metadata.namespace must be empty"),
 		)
 
+		// encoding/json folds U+212A to k and U+017F to s; the API server does not.
+		DescribeTable("ignores keys that only case folding would read as the identity",
+			func(manifest, message string) {
+				grant(ns, keyRule(), cmRule(all))
+				denied(as.Create(ctx, sm(manifest)), message)
+			},
+			Entry("kind", "{\"apiVersion\":\"v1\",\"kind\":\"Secret\",\"\u212aind\":\"ConfigMap\",\"metadata\":{\"name\":\"web\"}}",
+				"create secrets"),
+			Entry("apiVersion", "{\"apiVersion\":\"apps/v1\",\"apiVer\u017fion\":\"v1\",\"kind\":\"ConfigMap\",\"metadata\":{\"name\":\"web\"}}",
+				"unknown kind"),
+		)
+
+		// The API server would check the operator, not the author, when these are applied.
+		DescribeTable("refuses kinds whose own checks would run as the operator",
+			func(apiVersion, kind string) {
+				grant("", rule("*", "*", verbs("*")))
+				denied(as.Create(ctx, sm(manifestOf(apiVersion, kind, "web"))), "is not supported as a target")
+			},
+			Entry("RoleBinding", "rbac.authorization.k8s.io/v1", "RoleBinding"),
+			Entry("ClusterRole", "rbac.authorization.k8s.io/v1", "ClusterRole"),
+			Entry("SopsManifest", "sops.maeshin.dev/v1alpha1", "SopsManifest"),
+		)
+
 		It("sends the user, UID, groups and extra of the request", func() {
 			grant(ns, keyRule(), cmRule(all))
 			full := impersonate(rest.ImpersonationConfig{

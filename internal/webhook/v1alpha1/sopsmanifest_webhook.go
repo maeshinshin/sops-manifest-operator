@@ -25,6 +25,7 @@ import (
 	"reflect"
 
 	authzv1 "k8s.io/api/authorization/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -123,6 +124,11 @@ func (v *SopsManifestCustomValidator) authorize(ctx context.Context, oldObj, obj
 	gv, err := schema.ParseGroupVersion(target.APIVersion)
 	if err != nil {
 		return fmt.Errorf("unknown kind: %s", unknown)
+	}
+	// The API server checks escalation on RBAC objects, and this webhook on a
+	// SopsManifest, against whoever applies them: the operator, not the author.
+	if gv.Group == rbacv1.GroupName || gv.Group == sopsv1alpha1.SchemeGroupVersion.Group {
+		return fmt.Errorf("%s is not supported as a target", unknown)
 	}
 	mapping, err := v.Mapper.RESTMapping(schema.GroupKind{Group: gv.Group, Kind: target.Kind}, gv.Version)
 	if meta.IsNoMatchError(err) {
