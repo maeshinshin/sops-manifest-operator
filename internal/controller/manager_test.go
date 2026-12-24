@@ -50,9 +50,10 @@ func startManager(namespace string) *SopsManifestReconciler {
 	GinkgoHelper()
 	skip := true
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
-		Scheme:     k8sClient.Scheme(),
-		Metrics:    metricsserver.Options{BindAddress: "0"},
-		Cache:      cache.Options{DefaultNamespaces: map[string]cache.Config{namespace: {}}},
+		Scheme:  k8sClient.Scheme(),
+		Metrics: metricsserver.Options{BindAddress: "0"},
+		Cache: cache.Options{DefaultNamespaces: map[string]cache.Config{namespace: {}},
+			ByObject: CacheByObject()},
 		Controller: config.Controller{SkipNameValidation: &skip},
 	})
 	Expect(err).NotTo(HaveOccurred())
@@ -178,6 +179,21 @@ var _ = Describe("Manager", func() {
 			w := widget(f.ns, appName)
 			return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(w), w))
 		}).WithTimeout(10 * time.Second).Should(BeTrue())
+	})
+
+	It("keeps no annotation or managedFields of a Secret in the cache", func() {
+		r := startManager(f.ns)
+		Expect(k8sClient.Create(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: f.ns, Name: "applied",
+				Annotations: map[string]string{corev1.LastAppliedConfigAnnotation: `{"data":{"a":"b25l"}}`}},
+		}, client.FieldOwner("kubectl"))).To(Succeed())
+		cached := &metav1.PartialObjectMetadata{}
+		cached.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
+		Eventually(func() error {
+			return r.Get(ctx, client.ObjectKey{Namespace: f.ns, Name: "applied"}, cached)
+		}).Should(Succeed())
+		Expect(cached.Annotations).To(BeEmpty())
+		Expect(cached.ManagedFields).To(BeEmpty())
 	})
 
 	It("never shows a value that the API server quotes in a rejection", func() {

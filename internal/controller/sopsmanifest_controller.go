@@ -24,12 +24,14 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -253,6 +255,19 @@ func (r *SopsManifestReconciler) loadKeys(ctx context.Context,
 	return keys, f
 }
 
+// CacheByObject is the cache setting the controller needs from its manager. The
+// annotations of a Secret may repeat its data, as the one of kubectl apply does.
+func CacheByObject() map[client.Object]cache.ByObject {
+	// The one setting for Secrets also covers the metadata-only informer.
+	return map[client.Object]cache.ByObject{&corev1.Secret{}: {Transform: func(obj any) (any, error) {
+		if m, err := meta.Accessor(obj); err == nil {
+			m.SetAnnotations(nil)
+			m.SetManagedFields(nil)
+		}
+		return obj, nil
+	}}}
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *SopsManifestReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Direct == nil {
@@ -288,7 +303,8 @@ func (r *SopsManifestReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&sopsv1alpha1.SopsManifest{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("sopsmanifest").
 		WithOptions(controller.Options{RateLimiter: r.rateLimiter}).
-		// Metadata only: the cache never holds the content of a Secret.
+		// Metadata only, and with CacheByObject without annotations: the cache
+		// holds no data of a Secret.
 		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.requestsForSecret)).
 		Complete(r)
 }
