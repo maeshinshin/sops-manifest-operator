@@ -42,7 +42,7 @@ func init() {
 // Keys is the key material a manifest may be decrypted with.
 type Keys struct {
 	Age        []byte // identities file, one per line
-	PGP        []byte // armored private key
+	PGP        []byte // armored private keys, one or more blocks
 	Passphrase []byte // for PGP, optional
 }
 

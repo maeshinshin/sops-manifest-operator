@@ -22,6 +22,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"io"
+	"slices"
 	"testing"
 
 	"github.com/ProtonMail/go-crypto/openpgp"
@@ -132,6 +133,71 @@ func TestPGP(t *testing.T) {
 				return
 			}
 			_ = assertKind(t, got, err, tt.kind)
+		})
+	}
+}
+
+func TestPGPKeyRing(t *testing.T) {
+	first, second := newPGP(t), newPGP(t)
+	forFirst := sealPGP(t, first, fmt.Sprintf("%X", first.PrimaryKey.Fingerprint))
+	forSecond := sealPGP(t, second, fmt.Sprintf("%X", second.PrimaryKey.Fingerprint))
+	forSecondSubkey := sealPGP(t, second, fmt.Sprintf("%X", second.Subkeys[0].PublicKey.Fingerprint))
+	firstKey, secondKey := privateKey(t, first), privateKey(t, second)
+	oneBlock := armored(t, openpgp.PrivateKeyType, func(w io.Writer) error {
+		if err := first.SerializePrivateWithoutSigning(w, nil); err != nil {
+			return err
+		}
+		return second.SerializePrivateWithoutSigning(w, nil)
+	})
+	twoBlocks := slices.Concat(firstKey, []byte("\n"), secondKey)
+	public := armored(t, openpgp.PublicKeyType, first.Serialize)
+
+	locked := newPGP(t)
+	forLocked := sealPGP(t, locked, fmt.Sprintf("%X", locked.PrimaryKey.Fingerprint))
+	if err := locked.EncryptPrivateKeys([]byte("open sesame"), nil); err != nil {
+		t.Fatal(err)
+	}
+	lockedFirst := slices.Concat(privateKey(t, locked), []byte("\n"), secondKey)
+
+	const (
+		unreadable = "the PGP private key cannot be read"
+		wrong      = "the passphrase does not unlock the PGP private key"
+	)
+	tests := []struct {
+		name       string
+		in         encrypted
+		key        []byte
+		passphrase string
+		want       string // empty: decrypts
+	}{
+		{"two keys in one block, first", forFirst, oneBlock, "", ""},
+		{"two keys in one block, second", forSecond, oneBlock, "", ""},
+		{"two blocks, first", forFirst, twoBlocks, "", ""},
+		{"two blocks, second", forSecond, twoBlocks, "", ""},
+		{"two blocks without a newline between", forSecond, slices.Concat(bytes.TrimSpace(firstKey), secondKey), "", ""},
+		{"subkey of the second key", forSecondSubkey, twoBlocks, "", ""},
+		{"public key before the private key", forSecond, slices.Concat(public, []byte("\n"), secondKey), "", ""},
+		{"first key locked, file for the second", forSecond, lockedFirst, "open sesame", ""},
+		{"first key locked, file for the first", forLocked, lockedFirst, "open sesame", ""},
+		{"no passphrase", forSecond, lockedFirst, "", wrong},
+		{"wrong passphrase", forSecond, lockedFirst, "guess", wrong},
+		{"second key locked, no passphrase", forSecond, slices.Concat(secondKey, []byte("\n"), privateKey(t, locked)), "", wrong},
+		{"public keys only", forFirst, slices.Concat(public, []byte("\n"), public), "", unreadable},
+		{"text after a block", forFirst, slices.Concat(firstKey, []byte("\nmore")), "", unreadable},
+		{"truncated second block", forFirst, slices.Concat(firstKey, []byte("\n"), secondKey[:len(secondKey)/2]), "", unreadable},
+		{"damaged second block before a good one", forFirst, slices.Concat(firstKey,
+			[]byte("\n-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nAAAA\n-----END PGP PRIVATE KEY BLOCK-----\n"), secondKey), "", unreadable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := decrypt(tt.in, Keys{PGP: tt.key, Passphrase: []byte(tt.passphrase)})
+			if tt.want == "" {
+				assertPlain(t, got, err, plain)
+				return
+			}
+			if e := assertKind(t, got, err, KindKey); e.Message != tt.want {
+				t.Errorf("message %q, want %q", e.Message, tt.want)
+			}
 		})
 	}
 }

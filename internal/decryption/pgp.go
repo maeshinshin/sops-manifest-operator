@@ -31,19 +31,52 @@ import (
 // dataKeySize is the length of every sops data key.
 const dataKeySize = 32
 
-func pgpUnwrapper(armoredKey, passphrase []byte) (unwrapFunc, error) {
-	ring, err := openpgp.ReadArmoredKeyRing(bytes.NewReader(armoredKey))
-	if err != nil || len(ring) == 0 || ring[0].PrivateKey == nil {
+// privateKeys returns every private key in the armored blocks of data.
+// ReadArmoredKeyRing reads one block and skips what it does not know, so it is given one at a time.
+func privateKeys(data []byte) (openpgp.EntityList, bool) {
+	var ring openpgp.EntityList
+	for rest := data; ; {
+		_, tail, found := bytes.Cut(rest, []byte("-----END PGP "))
+		if !found {
+			return nil, false
+		}
+		_, tail, found = bytes.Cut(tail, []byte("-----"))
+		if !found {
+			return nil, false
+		}
+		entities, err := openpgp.ReadArmoredKeyRing(bytes.NewReader(rest[:len(rest)-len(tail)]))
+		if err != nil {
+			return nil, false
+		}
+		for _, e := range entities {
+			if e.PrivateKey != nil {
+				ring = append(ring, e)
+			}
+		}
+		if rest = bytes.TrimSpace(tail); len(rest) == 0 {
+			return ring, len(ring) > 0
+		}
+		if !bytes.HasPrefix(rest, []byte("-----BEGIN PGP ")) {
+			return nil, false
+		}
+	}
+}
+
+func pgpUnwrapper(armoredKeys, passphrase []byte) (unwrapFunc, error) {
+	ring, ok := privateKeys(armoredKeys)
+	if !ok {
 		return nil, &Error{Kind: KindKey, Message: "the PGP private key cannot be read"}
 	}
-	entity := ring[0]
-	if err := entity.DecryptPrivateKeys(passphrase); err != nil {
-		return nil, &Error{Kind: KindKey, Message: "the passphrase does not unlock the PGP private key"}
-	}
 	// sops records whatever fingerprint it was given, which can be a subkey's.
-	ours := map[string]bool{fmt.Sprintf("%X", entity.PrimaryKey.Fingerprint): true}
-	for _, sub := range entity.Subkeys {
-		ours[fmt.Sprintf("%X", sub.PublicKey.Fingerprint)] = true
+	ours := map[string]bool{}
+	for _, entity := range ring {
+		if err := entity.DecryptPrivateKeys(passphrase); err != nil {
+			return nil, &Error{Kind: KindKey, Message: "the passphrase does not unlock the PGP private key"}
+		}
+		ours[fmt.Sprintf("%X", entity.PrimaryKey.Fingerprint)] = true
+		for _, sub := range entity.Subkeys {
+			ours[fmt.Sprintf("%X", sub.PublicKey.Fingerprint)] = true
+		}
 	}
 
 	// sops' own MasterKey.Decrypt reads keyrings from disk and runs gpg.
@@ -56,7 +89,7 @@ func pgpUnwrapper(armoredKey, passphrase []byte) (unwrapFunc, error) {
 		if err != nil {
 			return nil
 		}
-		message, err := openpgp.ReadMessage(block.Body, openpgp.EntityList{entity}, nil, nil)
+		message, err := openpgp.ReadMessage(block.Body, ring, nil, nil)
 		if err != nil {
 			return nil
 		}
