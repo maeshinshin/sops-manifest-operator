@@ -100,6 +100,12 @@ var _ = Describe("Apply", func() {
 		Expect(sm.KeyRefs()).To(HaveLen(2))
 	})
 
+	It("takes a bare stringData for an absent one", func() {
+		sm := f.create("s", secretManifest(`"data":{"a":"b25l"},"stringData":null`))
+		apply(sm)
+		Expect(secret(f.ns, appName).Data).To(Equal(map[string][]byte{"a": []byte("one")}))
+	})
+
 	It("refuses stringData that does not hold strings as InvalidManifest", func() {
 		sm := f.create("s", secretManifest(`"stringData":{"a":1}`))
 		refuse(sm, sopsv1alpha1.ReasonInvalidManifest)

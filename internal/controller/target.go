@@ -99,13 +99,14 @@ func (r *SopsManifestReconciler) decode(sm *sopsv1alpha1.SopsManifest, plaintext
 }
 
 func foldStringData(u *unstructured.Unstructured) bool {
-	stringData, found, err := unstructured.NestedStringMap(u.Object, "stringData")
-	if err != nil {
-		return false
-	}
-	if !found {
+	// A bare "stringData:" is null: the same as absent.
+	if u.Object["stringData"] == nil {
 		unstructured.RemoveNestedField(u.Object, "stringData")
 		return true
+	}
+	stringData, _, err := unstructured.NestedStringMap(u.Object, "stringData")
+	if err != nil {
+		return false
 	}
 	for k, v := range stringData {
 		if err := unstructured.SetNestedField(u.Object, base64.StdEncoding.EncodeToString([]byte(v)), "data", k); err != nil {
