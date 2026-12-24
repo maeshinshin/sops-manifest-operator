@@ -107,18 +107,25 @@ manager:
 ## RBAC configuration
 ##
 rbac:
-  ## RBAC resource scope
-  ## - false (default): ClusterRole/ClusterRoleBinding (all namespaces)
-  ## - true: Role/RoleBinding (release namespace only)
-  ##
-  namespaced: false
-
   ## Helper roles for CRD management (admin/editor/viewer)
   ##
   helpers:
     ## Install convenience admin/editor/viewer roles for CRDs
     ##
     enabled: false
+
+## Kinds the operator may apply. The chart grants get, create, patch and delete
+## on them in the whole cluster to the operator's ServiceAccount; a SopsManifest
+## of any other kind is not applied. An empty list grants nothing.
+## Every kind added here is something the operator, and anyone who may create a
+## SopsManifest and holds the same rights, can write.
+## A list set in your own values replaces this one, so keep secrets in it.
+##
+allowedResources:
+  - apiGroups: [""]
+    resources: [secrets]
+  # - apiGroups: [gateway.networking.k8s.io]
+  #   resources: [httproutes]
 
 ## ServiceAccount configuration
 ##
