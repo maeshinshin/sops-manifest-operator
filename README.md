@@ -31,7 +31,7 @@ sops:
 
 ## Status
 
-Not released yet. There is no published image or chart, and the API may change.
+The API is `v1alpha1` and may change.
 
 ## Compared with other approaches
 
@@ -55,19 +55,28 @@ Kubernetes 1.30 or newer and
 [cert-manager](https://cert-manager.io/docs/installation/) are required.
 cert-manager issues the certificate of the validating webhook.
 
-Until there is a release, build and push the image yourself and install the
-chart from this repository:
-
 ```sh
-make docker-build docker-push IMG=registry.example.com/sops-manifest-operator:dev
-helm install sops-manifest-operator ./dist/chart \
-  --namespace sops-manifest-operator-system --create-namespace \
-  --set manager.image.repository=registry.example.com/sops-manifest-operator \
-  --set manager.image.tag=dev
+helm install sops-manifest-operator \
+  oci://ghcr.io/maeshinshin/charts/sops-manifest-operator --version 0.1.0 \
+  --namespace sops-manifest-operator-system --create-namespace
 ```
 
-With Podman instead of Docker, add `CONTAINER_TOOL=podman` to the `make`
-command.
+To build from source instead, run `make docker-build docker-push IMG=<image>`
+and `make helm-deploy IMG=<image>`. With Podman instead of Docker, add
+`CONTAINER_TOOL=podman` to the first command.
+
+The image and the chart are signed with [cosign](https://github.com/sigstore/cosign)
+3 by the release workflow. To verify them:
+
+```sh
+for ref in \
+  ghcr.io/maeshinshin/sops-manifest-operator:v0.1.0 \
+  ghcr.io/maeshinshin/charts/sops-manifest-operator:0.1.0; do
+  cosign verify "$ref" \
+    --certificate-identity https://github.com/maeshinshin/sops-manifest-operator/.github/workflows/release.yml@refs/tags/v0.1.0 \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com
+done
+```
 
 By default the operator can apply Secrets only. See
 [Allowed kinds](#allowed-kinds).
@@ -308,7 +317,8 @@ The `HTTPRoute` at the top of this page needs the list above. Save it as
 `values.yaml` and upgrade:
 
 ```sh
-helm upgrade sops-manifest-operator ./dist/chart \
+helm upgrade sops-manifest-operator \
+  oci://ghcr.io/maeshinshin/charts/sops-manifest-operator --version 0.1.0 \
   --namespace sops-manifest-operator-system \
   --reset-then-reuse-values -f values.yaml
 ```
@@ -568,4 +578,7 @@ Fields that Argo CD set are not taken over: one that you later remove from the
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
+Apache-2.0. See [LICENSE](LICENSE). The licences of the linked modules, and
+where to get the source of those under MPL-2.0, are in
+[THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES), which the image holds in
+`/licenses/`.

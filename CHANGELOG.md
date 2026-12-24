@@ -1,0 +1,12 @@
+# Changelog
+
+## v0.1.0
+
+First release.
+
+- A `SopsManifest` holds one manifest of any kind you allow, encrypted with SOPS where it needs to be; the operator decrypts it and applies it with server-side apply.
+- Keys are age (including post-quantum) or PGP, read from Secrets.
+- A validating webhook lets authors create only what they could create by hand; `allowedResources` limits what the operator can apply (Secrets only by default).
+- Existing objects are taken over only with `spec.adopt`; `spec.deletionPolicy` decides whether targets are deleted or kept.
+- Install with the Helm chart `oci://ghcr.io/maeshinshin/charts/sops-manifest-operator`; images are linux/amd64 and linux/arm64. Kubernetes 1.30 or newer and cert-manager are required.
+- The API is `sops.maeshin.dev/v1alpha1` and may change.
