@@ -1,9 +1,0 @@
-apiVersion: sops.maeshin.dev/v1alpha1
-kind: SopsManifest
-metadata:
-  labels:
-    app.kubernetes.io/name: sops-manifest-operator
-    app.kubernetes.io/managed-by: kustomize
-  name: sopsmanifest-sample
-spec:
-  # TODO(user): Add fields here

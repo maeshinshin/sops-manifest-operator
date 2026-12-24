@@ -1,4 +1,8 @@
 ## Append samples of your project ##
 resources:
-- sops_v1alpha1_sopsmanifest.yaml
+- sample-only-age-key.yaml
+- sops_v1alpha1_sopsmanifest_secret.yaml
+# The HTTPRoute sample needs the Gateway API CRDs, and httproutes added to the
+# chart's allowedResources.
+# - sops_v1alpha1_sopsmanifest_httproute.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

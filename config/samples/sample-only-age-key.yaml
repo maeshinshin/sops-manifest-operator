@@ -1,0 +1,9 @@
+# SAMPLE ONLY. This private key is public: it decrypts the samples in this
+# directory and must never protect anything else.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: sample-only-age-key
+stringData:
+  keys.txt: |
+    AGE-SECRET-KEY-1LTL5A5L7F8UL4XC8W2DT86XTK7Q73Q6AFTZHXRS98J478KNRASRQZU8MWC

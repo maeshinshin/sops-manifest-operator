@@ -1,0 +1,40 @@
+apiVersion: sops.maeshin.dev/v1alpha1
+kind: SopsManifest
+metadata:
+    name: sample-httproute
+spec:
+    decryption:
+        age:
+            keyRef:
+                name: sample-only-age-key
+                key: keys.txt
+manifest:
+    apiVersion: gateway.networking.k8s.io/v1
+    kind: HTTPRoute
+    metadata:
+        name: sample-httproute
+    spec:
+        parentRefs:
+            - name: example-gateway
+        hostnames:
+            - ENC[AES256_GCM,data:lxM7NA+0/jO+ySkpvMBi,iv:7iwcms9QyXeloMTj3az2RDd/U9OUT74oU2/48j7D29g=,tag:HNAKjhTE1WJXdVkSmCYchw==,type:str]
+        rules:
+            - backendRefs:
+                - name: app
+                  port: 80
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSByRENYNjB0c0w0WDJoT0Yw
+            QUNVNzlhTVVmZUxiMG5LM3FqQU1TNDMxOTFjCnVDMVV5WmtwVkxIQkk2d2tocVFH
+            OGw5cVJiT2EzQUpBeUpKc3VOTkpoYm8KLS0tIHU4a0xIMjFNSkZpNHUweDlTQ1Ft
+            Y0hpYzAzYnNmQXludVFwSjlLS1pXN0EKfYqLBA+bQZQdA1FvjGLDdrTYUWQtAtFI
+            SxstNEz/3oU7cWo+NfSAfTJJs2sQmAdqOsAIteMiFL2nfCwCf6V9lA==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1vqy42h2cuy7lxs4ak8fnqhjpwzj78x7qqh4xvfrdpannvzhtug4qxedvk4
+    encrypted_regex: ^(data|stringData|hostnames|dnsNames)$
+    lastmodified: "2026-12-24T10:55:25Z"
+    mac: ENC[AES256_GCM,data:45XDSkLmLiXWtG3FZ9XKnfivl3dQABcqCGEqcNVFwd17atSisPs9nF0NG0lny4w5+B4tVkLvSvDK9ADekRHZyv8LvpRcC6NRu825VIHnzs2AprgtBkt8xSKEqr8BYqWnwwBDigEwQecf85VV+uz7lGQCiG3GGQVEnitFVE6JQqI=,iv:WPo93mKF+PZgtieyF+ogHbc0yCUKJqjCm5jiUo/USC8=,tag:R5/8Vj1ZpvdA9mDqtXhikA==,type:str]
+    mac_only_encrypted: true
+    version: 3.13.3
