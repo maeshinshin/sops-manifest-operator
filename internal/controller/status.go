@@ -63,6 +63,11 @@ func apiFailure(err error, gr schema.GroupResource, doing string) *failure {
 		return fail(sopsv1alpha1.ReasonApplyFailed, message+": the API server could not be reached or gave no reason")
 	}
 	s := status.Status()
+	// An admission webhook chooses the reason and causes of its answer, which may
+	// hold values. This prefix is the API server's own.
+	if strings.HasPrefix(s.Message, `admission webhook "`) {
+		return fail(sopsv1alpha1.ReasonApplyFailed, message+": an admission webhook refused it")
+	}
 	if s.Reason != metav1.StatusReasonUnknown {
 		message += ": " + string(s.Reason)
 	}

@@ -60,3 +60,18 @@ func TestAPIFailureFields(t *testing.T) {
 		}
 	}
 }
+
+// An admission webhook writes the reason and the causes of its answer itself.
+func TestAPIFailureFromAdmissionWebhook(t *testing.T) {
+	const marker = "private.example.com"
+	err := &apierrors.StatusError{ErrStatus: metav1.Status{
+		// The prefix is the one the API server puts in front.
+		Message: `admission webhook "policy.example.com" denied the request: ` + marker,
+		Reason:  marker,
+		Details: &metav1.StatusDetails{Causes: []metav1.StatusCause{{Field: marker}}},
+	}}
+	const want = "applying sopsmanifests.sops.maeshin.dev failed: an admission webhook refused it"
+	if got := apiFailure(err, sopsManifests, "applying").message; got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+}
