@@ -118,17 +118,22 @@ jobs:
           echo "$TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 
       # A re-run keeps what is already published: the tag is not moved, so signatures and the chart stay valid.
+      # Only "not found" and, for a package that does not exist yet, "403 denied" mean unpublished. A bad token
+      # also gets a 403, but has already failed the login above. Any other error stops the job.
       - name: Push the image
         id: image
         env:
           SBOM_GENERATOR: docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430
         run: |
-          if digest=$(docker buildx imagetools inspect "${IMAGE}:${GITHUB_REF_NAME}" --format '{{.Manifest.Digest}}'); then
+          ref="${IMAGE}:${GITHUB_REF_NAME}"
+          err="$RUNNER_TEMP/inspect.txt"
+          if digest=$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}' 2> "$err"); then
             revision=$(docker buildx imagetools inspect --raw "${IMAGE}@${digest}" |
               jq -r '.annotations["org.opencontainers.image.revision"]')
             [[ "$revision" == "$GITHUB_SHA" ]] ||
               { echo "${IMAGE}:${GITHUB_REF_NAME} exists and was built from ${revision}" >&2; exit 1; }
-          else
+          elif grep -qxF "ERROR: ${ref}: not found" "$err" ||
+            grep -qE 'failed to fetch (anonymous|oauth) token: .*: 403 Forbidden$' "$err"; then
             docker buildx build --push --platform linux/amd64,linux/arm64 --tag "${IMAGE}:${GITHUB_REF_NAME}" \
               --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
               --label "org.opencontainers.image.licenses=Apache-2.0" \
@@ -136,6 +141,9 @@ jobs:
               --attest "type=sbom,generator=${SBOM_GENERATOR}" --attest type=provenance,mode=max \
               --metadata-file "$RUNNER_TEMP/image.json" .
             digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/image.json")
+          else
+            cat "$err" >&2
+            exit 1
           fi
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
@@ -151,6 +159,9 @@ jobs:
           pull() { helm pull "$CHART" --version "$version" --destination dist/release > "$RUNNER_TEMP/pull.txt" 2>&1; }
           mkdir -p dist/release
           if ! pull; then
+            grep -qF "${CHART#oci://}:${version}: not found" "$RUNNER_TEMP/pull.txt" ||
+              grep -qF 'response status code 403: denied:' "$RUNNER_TEMP/pull.txt" ||
+              { cat "$RUNNER_TEMP/pull.txt" >&2; exit 1; }
             yq -i '.manager.image.repository = strenv(REF)' dist/chart/values.yaml
             helm package dist/chart --destination "$RUNNER_TEMP/chart"
             helm push "$RUNNER_TEMP/chart/sops-manifest-operator-${version}.tgz" "${CHART%/*}"
