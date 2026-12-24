@@ -2,12 +2,13 @@ name: Test Chart
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions: {}
 
 jobs:
-  test-e2e:
+  test-chart:
     permissions:
       contents: read
     name: Run on Ubuntu
@@ -16,20 +17,24 @@ jobs:
       IMG: controller:latest
     steps:
       - name: Clone the code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
-      - name: Install the latest version of kind
+      - name: Install kind
+        env:
+          KIND_VERSION: v0.33.0
+          KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
         run: |
-          curl -Lo ./kind https://kind.sigs.k8s.io/dl/latest/kind-linux-$(go env GOARCH)
-          chmod +x ./kind
-          sudo mv ./kind /usr/local/bin/kind
+          curl -fsSLo kind "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          echo "${KIND_SHA256}  kind" | sha256sum --check
+          sudo install -m 0755 kind /usr/local/bin/kind
+          rm kind
 
       - name: Verify kind installation
         run: kind version
@@ -39,17 +44,12 @@ jobs:
 
       - name: Prepare sops-manifest-operator
         run: |
-          go mod tidy
           make docker-build
           kind load docker-image $IMG
-
-      - name: Install Helm
-        run: make install-helm
 
       - name: Lint Helm Chart
         run: |
           helm lint ./dist/chart
-
 
       - name: Install cert-manager via Helm (wait for readiness)
         run: |
@@ -58,16 +58,10 @@ jobs:
           helm install cert-manager jetstack/cert-manager \
             --namespace cert-manager \
             --create-namespace \
+            --version v1.22.0 \
             --set crds.enabled=true \
             --wait \
             --timeout 300s
-
-# TODO: Uncomment if Prometheus is enabled
-#      - name: Install Prometheus Operator CRDs
-#        run: |
-#          helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
-#          helm repo update
-#          helm install prometheus-crds prometheus-community/prometheus-operator-crds
 
       - name: Deploy manager via Helm
         run: |
@@ -76,3 +70,8 @@ jobs:
       - name: Check Helm release status
         run: |
           make helm-status
+
+      - name: Wait for the Deployment to be ready
+        run: |
+          kubectl wait deployment --all --namespace sops-manifest-operator-system \
+            --for=condition=Available --timeout=300s
