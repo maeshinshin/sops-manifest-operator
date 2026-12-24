@@ -57,7 +57,7 @@ type SopsManifestCustomValidator struct {
 
 // ValidateCreate checks the author's rights on the key Secrets and the target.
 func (v *SopsManifestCustomValidator) ValidateCreate(ctx context.Context, obj *sopsv1alpha1.SopsManifest) (admission.Warnings, error) {
-	return nil, v.authorize(ctx, obj)
+	return nil, v.authorize(ctx, nil, obj)
 }
 
 // ValidateUpdate checks like ValidateCreate, unless nothing the operator acts on changed:
@@ -68,7 +68,7 @@ func (v *SopsManifestCustomValidator) ValidateUpdate(ctx context.Context, oldObj
 		sameJSON(oldObj.Sops.Raw, newObj.Sops.Raw) {
 		return nil, nil
 	}
-	return nil, v.authorize(ctx, newObj)
+	return nil, v.authorize(ctx, oldObj, newObj)
 }
 
 // ValidateDelete admits every deletion: the webhook is not registered for it.
@@ -76,8 +76,8 @@ func (v *SopsManifestCustomValidator) ValidateDelete(context.Context, *sopsv1alp
 	return nil, nil
 }
 
-// authorize reviews every right obj needs.
-func (v *SopsManifestCustomValidator) authorize(ctx context.Context, obj *sopsv1alpha1.SopsManifest) error {
+// authorize reviews every right obj needs. oldObj is nil on create.
+func (v *SopsManifestCustomValidator) authorize(ctx context.Context, oldObj, obj *sopsv1alpha1.SopsManifest) error {
 	req, err := admission.RequestFromContext(ctx)
 	if err != nil {
 		return err
@@ -147,7 +147,26 @@ func (v *SopsManifestCustomValidator) authorize(ctx context.Context, obj *sopsv1
 			return err
 		}
 	}
-	return nil
+
+	// The operator deletes status.target when the target moves away from it.
+	// Retain becoming Delete on the same target is covered by the delete above.
+	if oldObj == nil || retain || oldObj.Status.Target == nil || *oldObj.Status.Target == target {
+		return nil
+	}
+	old := oldObj.Status.Target
+	oldGV, err := schema.ParseGroupVersion(old.APIVersion)
+	if err != nil {
+		return fmt.Errorf("status.target: %w", err)
+	}
+	// Any served version will do: rights do not depend on it.
+	oldMapping, err := v.Mapper.RESTMapping(schema.GroupKind{Group: oldGV.Group, Kind: old.Kind})
+	if meta.IsNoMatchError(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("looking up apiVersion %q, kind %q: %w", old.APIVersion, old.Kind, err)
+	}
+	return need("delete", oldMapping.Resource, old.Namespace, old.Name)
 }
 
 // sameJSON reports whether a and b are the same JSON value. Numbers are compared

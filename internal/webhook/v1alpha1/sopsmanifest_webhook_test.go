@@ -201,6 +201,9 @@ var _ = Describe("SopsManifest Webhook", func() {
 	cmTarget := func(name string) *sopsv1alpha1.TargetReference {
 		return &sopsv1alpha1.TargetReference{APIVersion: "v1", Kind: "ConfigMap", Namespace: ns, Name: name}
 	}
+	retarget := func(m *sopsv1alpha1.SopsManifest) {
+		m.Manifest.Raw = []byte(manifestOf("v1", "ConfigMap", "new"))
+	}
 
 	Context("on create", func() {
 		It("admits an author who has every right", func() {
@@ -347,6 +350,22 @@ var _ = Describe("SopsManifest Webhook", func() {
 			Entry("sops", func(m *sopsv1alpha1.SopsManifest) { m.Sops.Raw = []byte(`{"version":"4"}`) }),
 		)
 
+		It("needs delete on the old target when the target changes", func() {
+			grant(ns, keyRule(), cmRule(all, "new"), cmRule(verbs("create", "patch"), "old"))
+			m := existing(configMap("old"), cmTarget("old"))
+			retarget(m)
+			denied(as.Update(ctx, m), fmt.Sprintf(`you need permission to delete configmaps "old" in namespace %q`, ns))
+			grant(ns, cmRule(verbs("delete"), "old"))
+			Expect(as.Update(ctx, m)).To(Succeed())
+		})
+
+		It("goes by status.target, not by the old manifest", func() {
+			grant(ns, keyRule(), cmRule(all, "new"), cmRule(all, "old"))
+			m := existing(configMap("old"), cmTarget("applied"))
+			retarget(m)
+			denied(as.Update(ctx, m), `you need permission to delete configmaps "applied"`)
+		})
+
 		It("needs delete on the target when Retain becomes Delete", func() {
 			grant(ns, keyRule(), cmRule(verbs("create", "patch"), "web"))
 			m := configMap("web")
@@ -356,6 +375,47 @@ var _ = Describe("SopsManifest Webhook", func() {
 			denied(as.Update(ctx, m), `you need permission to delete configmaps "web"`)
 		})
 
+		It("needs delete on the old target when target and Retain to Delete change together", func() {
+			grant(ns, keyRule(), cmRule(all, "new"))
+			m := configMap("old")
+			m.Spec.DeletionPolicy = sopsv1alpha1.DeletionPolicyRetain
+			m = existing(m, cmTarget("old"))
+			m.Spec.DeletionPolicy = ""
+			retarget(m)
+			denied(as.Update(ctx, m), `you need permission to delete configmaps "old"`)
+		})
+
+		It("does not ask about the old target when the new policy is Retain", func() {
+			grant(ns, keyRule(), cmRule(verbs("create", "patch"), "new"))
+			m := existing(configMap("old"), cmTarget("old"))
+			m.Spec.DeletionPolicy = sopsv1alpha1.DeletionPolicyRetain
+			retarget(m)
+			Expect(as.Update(ctx, m)).To(Succeed())
+		})
+
+		It("has no old target to check while status.target is empty", func() {
+			grant(ns, keyRule(), cmRule(all, "new"))
+			m := existing(configMap("old"), nil)
+			retarget(m)
+			Expect(as.Update(ctx, m)).To(Succeed())
+		})
+
+		It("has nothing to delete when the kind of status.target no longer exists", func() {
+			grant(ns, keyRule(), cmRule(all, "new"))
+			gone := &sopsv1alpha1.TargetReference{APIVersion: "example.com/v1", Kind: "Gone", Namespace: ns, Name: "old"}
+			m := existing(configMap("old"), gone)
+			retarget(m)
+			Expect(as.Update(ctx, m)).To(Succeed())
+		})
+
+		It("finds the old target's kind when only its version is gone", func() {
+			grant(ns, keyRule(), cmRule(all, "new"))
+			old := cmTarget("old")
+			old.APIVersion = "v0"
+			m := existing(configMap("old"), old)
+			retarget(m)
+			denied(as.Update(ctx, m), `you need permission to delete configmaps "old"`)
+		})
 	})
 
 	Context("on delete", func() {
