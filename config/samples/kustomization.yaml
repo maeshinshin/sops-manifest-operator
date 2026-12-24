@@ -1,0 +1,4 @@
+## Append samples of your project ##
+resources:
+- sops_v1alpha1_sopsmanifest.yaml
+# +kubebuilder:scaffold:manifestskustomizesamples
