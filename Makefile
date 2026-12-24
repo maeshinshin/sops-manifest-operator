@@ -149,6 +149,10 @@ chart: ## Refresh the generated parts of the Helm chart from config/.
 notices: ## Regenerate THIRD-PARTY-NOTICES from the modules linked into the manager.
 	hack/third-party-notices.sh
 
+.PHONY: vuln
+vuln: ## Scan for known vulnerabilities with govulncheck.
+	go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
 .PHONY: build-installer
 build-installer: manifests generate kustomize ## Generate a consolidated YAML with CRDs and deployment.
 	mkdir -p dist
