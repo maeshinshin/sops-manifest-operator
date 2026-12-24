@@ -45,9 +45,9 @@ the cluster before a sync. In exchange, Argo CD holds the key and the decrypted
 manifests, and has to be allowed to run exec plugins.
 
 With `SopsManifest`, Argo CD never needs the key, and what it syncs stays
-encrypted. The downside: **Argo CD shows only the encrypted manifest.** There is
-no diff of decrypted values, so a change to an encrypted field appears as one
-ciphertext replacing another.
+encrypted. The downside: **Argo CD shows only the encrypted manifest and the
+`Ready` state** (see [Argo CD](#argo-cd)). There is no diff of decrypted values,
+so a change to an encrypted field appears as one ciphertext replacing another.
 
 ## Install
 
@@ -73,13 +73,14 @@ By default the operator can apply Secrets only. See
 With [age](https://github.com/FiloSottile/age):
 
 ```sh
-age-keygen -o keys.txt        # or: age-keygen -pq -o keys.txt  (post-quantum)
+age-keygen -o keys.txt
 kubectl create namespace sops-system
 kubectl create secret generic age-key -n sops-system --from-file=keys.txt
 ```
 
-`age-keygen` prints the public key (the recipient). Keep `keys.txt` out of Git
-and keep a copy somewhere safe.
+`age-keygen` prints the public key (the recipient). `-pq` asks for a
+post-quantum key; which kind is the default depends on the age version. Keep
+`keys.txt` out of Git and keep a copy somewhere safe.
 
 ## Encrypt a manifest
 
@@ -97,6 +98,9 @@ creation_rules:
 hidden, but never `apiVersion`, `kind`, `metadata` or `name`: the operator and
 the webhook have to read what the target is. `mac_only_encrypted` lets `sops`
 itself still open a file after you edit a plaintext field by hand.
+
+Comments in the file do not reach the cluster. sops' encrypted comments are not
+supported.
 
 Write the `SopsManifest` in plaintext, for example `db.sops.yaml`:
 
@@ -125,6 +129,13 @@ Then encrypt it and commit the result:
 sops encrypt -i db.sops.yaml
 ```
 
+The namespace has to exist before your GitOps tool, or you, apply the file:
+
+```sh
+kubectl create namespace demo
+kubectl apply -f db.sops.yaml
+```
+
 `config/samples/` holds encrypted examples of a Secret and an HTTPRoute, with a
 key that is public and for those samples only.
 
@@ -141,7 +152,8 @@ key that is public and for those samples only.
 | `sops` | Metadata written by the `sops` command. |
 | `status.conditions` | One condition, `Ready`. |
 | `status.observedGeneration` | Generation the condition was set for. |
-| `status.target` | `apiVersion`, `kind`, `namespace` and `name` of the object applied last. |
+| `status.target` | `apiVersion`, `kind`, `namespace` and `name` of the current target. It is recorded before it is first applied. |
+| `status.previousTargets` | Old targets that the operator still has to let go of: delete, or with `Retain` leave. |
 
 Set exactly one of `age` and `pgp`. A `keyRef` or `passphraseRef` has `name`,
 `key` and an optional `namespace`, which defaults to that of the
@@ -154,9 +166,25 @@ Set exactly one of `age` and `pgp`. A `keyRef` or `passphraseRef` has `name`,
   Field conflicts are forced.
 - A Secret's `stringData` is applied as `data`.
 - When the target changes (another kind or name), the new one is applied first
-  and the old one is then handled by `deletionPolicy`.
-- With `Delete`, a namespaced target gets an owner reference, and a
-  cluster-scoped target is removed through a finalizer.
+  and the old one is then handled by `deletionPolicy`. Until that has happened,
+  the old one is listed in `status.previousTargets`.
+- A failure is tried again after at most 5 minutes. A changed `SopsManifest` or
+  key Secret is handled at once. A changed label or annotation is not a reason
+  to try again.
+
+### Ownership and deletion
+
+A target has no owner reference.
+
+- With `Delete`, the `SopsManifest` holds the finalizer
+  `sops.maeshin.dev/target`, and the operator deletes the target itself. It does
+  not need the key for that.
+- With `Retain`, there is no finalizer, and the object stays.
+- If you change `Retain` to `Delete` and delete the `SopsManifest` before the
+  operator has seen the change, the object stays.
+
+To take over a leftover object again, set `adopt: true`. Deleting the
+`SopsManifest` of an adopted object deletes the object, unless `Retain` is set.
 
 ### Existing objects
 
@@ -166,6 +194,9 @@ Set exactly one of `age` and `pgp`. A `keyRef` or `passphraseRef` has `name`,
 | Unmanaged, `adopt: true` | Taken over. |
 | Unmanaged, no `adopt` | Left alone, `Conflict`. |
 | Owned by another controller or a living `SopsManifest`, or tracked by Argo CD | Left alone, `Conflict`, even with `adopt`. |
+
+A `manifest` that itself has a controller owner reference or the Argo CD
+tracking annotation is refused as `InvalidManifest`.
 
 "Tracked by Argo CD" means it has the `argocd.argoproj.io/tracking-id`
 annotation. An object whose `SopsManifest` no longer exists counts as
@@ -183,8 +214,8 @@ author needs:
 - `get` on every Secret named in `spec.decryption`;
 - `create`, `patch` and `delete` on the target (`delete` is not needed with
   `Retain`);
-- `delete` on the previous target, when an update changes the target or changes
-  `Retain` to `Delete`.
+- on an update without `Retain`, `delete` on every other object listed in
+  `status.target` and `status.previousTargets`.
 
 With a GitOps tool the author is the tool's ServiceAccount, not the person who
 pushed, and that account often has broad rights. Then `allowedResources` and
@@ -194,6 +225,8 @@ Some things follow from the operator doing the work:
 
 - RBAC kinds and `SopsManifest` itself are refused as targets, because their own
   checks would look at the rights of the operator instead of the author's.
+- A kind that the API server does not know is refused when the `SopsManifest` is
+  created.
 - Rights are checked when a `SopsManifest` is created or changed. Taking them
   away later does not stop the operator from applying it again.
 - Admission policies and other webhooks see the operator as the user, not the
@@ -220,6 +253,22 @@ allowedResources:
 Your list replaces the default, so keep `secrets` if you still want them. An
 empty list allows nothing.
 
+The `HTTPRoute` at the top of this page needs the list above. Save it as
+`values.yaml` and upgrade:
+
+```sh
+helm upgrade sops-manifest-operator ./dist/chart \
+  --namespace sops-manifest-operator-system \
+  --reset-then-reuse-values -f values.yaml
+```
+
+Do not upgrade with `--reuse-values`: it keeps the old chart's values, the image
+among them. Use `--reset-then-reuse-values` or a values file.
+
+Before you remove a kind from the list, deal with its `SopsManifest`s as for
+[uninstalling](#uninstall). Otherwise the operator may no longer delete their
+targets, and they stay in deletion.
+
 **Every kind you add widens what the operator can do**, and so what anyone who
 gets hold of its ServiceAccount can do. Kinds that run code or grant rights
 (Deployments, Pods, RoleBindings and the like) widen it the most.
@@ -237,26 +286,85 @@ Admission policies still apply, since everything goes through the API server.
 | `Applied` | `Ready=True`. |
 | `KeyUnavailable` | A key Secret or its key is missing, or the key material cannot be used. |
 | `DecryptFailed` | No key opens the file, or a value was edited, moved or left in plaintext. |
-| `InvalidManifest` | The result is not a usable manifest: missing name, other namespace, a value still encrypted. |
+| `InvalidManifest` | The result is not a usable manifest: missing name, other namespace, a value still encrypted, a controller owner reference, the Argo CD tracking annotation. |
 | `NotPermitted` | The API server forbids it: usually the kind is not in `allowedResources`. |
 | `Conflict` | The object exists and belongs to someone else, or needs `adopt: true`. |
-| `ApplyFailed` | The API server refused it for another reason, or does not know the kind. |
+| `ApplyFailed` | The API server refused it for another reason, or no longer knows the kind. |
 
 Messages name the reason and at most a field path. Text from the API server is
 left out, because it can quote decrypted values.
 
+## Uninstall
+
+Delete the `SopsManifest`s first, while the operator is running. This deletes
+their targets.
+
+To keep the targets, set `deletionPolicy: Retain` on each one, wait until the
+finalizer is gone, which means this prints nothing, and then delete it:
+
+```sh
+kubectl get sopsmanifest <name> -n <namespace> -o jsonpath='{.metadata.finalizers}'
+```
+
+With a GitOps tool, push and sync the change to `Retain` before you remove the
+file. **Both in one commit delete the object**: the tool never applies the
+`Retain`.
+
+When none with a finalizer is left:
+
+```sh
+kubectl get sopsmanifests -A
+helm uninstall sops-manifest-operator -n sops-manifest-operator-system
+```
+
+If you uninstall first, a deleted `SopsManifest` that has the finalizer stays in
+deletion, and so does its namespace. To get out, install the operator again, or
+remove the finalizer by hand. Removing it by hand leaves the objects in the
+cluster:
+
+```sh
+kubectl patch sopsmanifest <name> -n <namespace> --type merge \
+  -p '{"metadata":{"finalizers":null}}'
+```
+
+The CRD stays after `helm uninstall`. **Deleting the CRD deletes every
+`SopsManifest`, and with `Delete` its target too.** Without the operator, that
+deletion waits in the same way. Installing again finishes it, but that first
+`helm install` fails: run `helm uninstall` and `helm install` once more.
+
 ## Rotate a key
 
-1. Create a new identity and add it to `keys.txt` in the key Secret, keeping the
-   old one.
-2. Put the new recipient in place of the old one in `.sops.yaml`, run
-   `sops updatekeys <file>` on every file, and push.
-3. When every `SopsManifest` is `Ready` for its new generation, remove the old
-   identity from the Secret.
+1. Add a new identity to `keys.txt`, keeping the old one, and update the key
+   Secret:
 
-The operator watches key Secrets and decrypts again when one changes. Rotation
-does not protect what is already in your Git history from whoever holds the old
-key; if that key leaked, change the secret values too.
+   ```sh
+   age-keygen >> keys.txt
+   kubectl create secret generic age-key -n sops-system --from-file=keys.txt \
+     --dry-run=client -o yaml | kubectl replace -f -
+   ```
+
+2. Put the new recipient in place of the old one in `.sops.yaml`. Then run both
+   commands on every file, and push:
+
+   ```sh
+   export SOPS_AGE_KEY_FILE=keys.txt
+   sops updatekeys <file>
+   sops rotate -i <file>
+   ```
+
+   `updatekeys` changes who can open the file, but keeps the data key that the
+   values are encrypted with. Somebody with the old key could still read values
+   written later. `rotate` makes a new data key. You need the private keys
+   locally: the old one for `updatekeys`, the new one for `rotate`.
+
+3. When every `SopsManifest` is `Ready` for its new generation, remove the old
+   identity from `keys.txt` and run the `kubectl` command of step 1 again.
+
+The operator watches key Secrets and decrypts again when one changes.
+
+Rotation does not protect what is already in your Git history. **Change every
+value that the old key could read at its source**, for example by issuing a new
+password, if that key may have leaked.
 
 ## Keys
 
@@ -271,17 +379,21 @@ For PGP, export the key with `gpg --export-secret-keys --armor <fingerprint>`.
 
 ## What is and is not detected
 
+The path of a value is the names of the keys above it. Positions in a list are
+not part of it.
+
 Detected:
 
 - an encrypted value that was edited;
-- an encrypted value moved to another path;
+- an encrypted value moved or copied to another path;
 - plaintext in a field that should be encrypted.
 
 **Not** detected:
 
 - a removed field;
-- an edited plaintext field;
-- reordering inside one array;
+- an added or edited plaintext field;
+- reordering inside one list;
+- an encrypted value moved or copied between list elements with the same path;
 - an encrypted value replaced by an empty string;
 - a changed type label (string, int, float, bool).
 
@@ -294,10 +406,22 @@ A MAC would not stop someone who can write to your repository anyway: **anyone
 with the public key can create a valid file.** Write access to the repository
 is the real protection.
 
-## Argo CD health
+## Argo CD
 
-Add this to the `argocd-cm` ConfigMap so that Argo CD shows the state of a
-`SopsManifest`:
+### What Argo CD shows
+
+The target has no owner reference, so it is not in the application's resource
+tree. Argo CD shows the encrypted manifest and the `Ready` state only.
+
+The exception is a project with
+[orphaned resource monitoring](https://argo-cd.readthedocs.io/en/stable/user-guide/orphaned-resources/)
+(`orphanedResources`): it lists the target, and Argo CD masks only the values of
+Secrets. Anyone who can read an object in the cluster sees its values.
+
+### Health
+
+To let Argo CD show the state of a `SopsManifest`, save this as
+`argocd-health.yaml`:
 
 ```yaml
 data:
@@ -318,6 +442,37 @@ data:
     end
     return hs
 ```
+
+Then add it to the `argocd-cm` ConfigMap:
+
+```sh
+kubectl -n argocd patch cm argocd-cm --type merge --patch-file argocd-health.yaml
+```
+
+### Move an object into a SopsManifest
+
+These steps move an object that Argo CD already manages, without pruning it.
+
+1. In Git, add the annotation
+   [`argocd.argoproj.io/sync-options: Prune=false`](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-options/#no-prune-resources)
+   to the object. Sync, and check that the live object has it.
+2. In one commit, replace the object in Git by a `SopsManifest` with
+   `adopt: true`. Sync. Argo CD does not prune the old object, and reports the
+   application as `OutOfSync`. The `SopsManifest` reports `Conflict`.
+3. Remove the
+   [tracking annotation](https://argo-cd.readthedocs.io/en/stable/user-guide/resource_tracking/)
+   from the live object:
+
+   ```sh
+   kubectl annotate <kind> <name> -n <namespace> argocd.argoproj.io/tracking-id-
+   ```
+
+   The operator takes the object over within 5 minutes. If your Argo CD tracks
+   by label, remove the tracking label (`app.kubernetes.io/instance` by default)
+   instead. The `sync-options` annotation stays; you can remove it the same way.
+
+Fields that Argo CD set are not taken over: one that you later remove from the
+`manifest` may stay on the object.
 
 ## Development
 
