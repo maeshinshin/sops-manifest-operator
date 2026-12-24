@@ -151,8 +151,8 @@ func (r *SopsManifestReconciler) write(ctx context.Context, sm *sopsv1alpha1.Sop
 	return r.dropCreateEntry(ctx, u)
 }
 
-// release lets go of an object that is no longer the target: it deletes it, or
-// with Retain takes the label off. Only an object that still
+// release lets go of an object that is no longer the target: it deletes it, or,
+// with Retain or when something else manages it now, takes the label off. Only an object that still
 // carries the UID of sm is touched, and never the one with the UID applied,
 // which is the same object under another apiVersion.
 func (r *SopsManifestReconciler) release(ctx context.Context, sm *sopsv1alpha1.SopsManifest,
@@ -164,7 +164,7 @@ func (r *SopsManifestReconciler) release(ctx context.Context, sm *sopsv1alpha1.S
 	if u.GetUID() == applied || u.GetLabels()[ownerLabel] != string(sm.UID) {
 		return nil
 	}
-	if sm.Spec.DeletionPolicy == sopsv1alpha1.DeletionPolicyRetain {
+	if sm.Spec.DeletionPolicy == sopsv1alpha1.DeletionPolicyRetain || managedElsewhere(u) != "" {
 		return ignoreGone(r.disown(ctx, u))
 	}
 	uid, version := u.GetUID(), u.GetResourceVersion()

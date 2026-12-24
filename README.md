@@ -182,6 +182,9 @@ A target has no owner reference.
 - With `Retain`, there is no finalizer, and the object stays.
 - If you change `Retain` to `Delete` and delete the `SopsManifest` before the
   operator has seen the change, the object stays.
+- An object that has since got a controller owner reference or the Argo CD
+  tracking annotation is not deleted, whatever `deletionPolicy` says; the
+  operator only takes its label off.
 
 To take over a leftover object again, set `adopt: true`. Deleting the
 `SopsManifest` of an adopted object deletes the object, unless `Retain` is set.

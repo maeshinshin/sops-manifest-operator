@@ -20,6 +20,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -354,6 +355,48 @@ var _ = Describe("Release", func() {
 			f.update(sm, of("two"))
 			apply(sm)
 			Expect(exists(object(workload.apiVersion, workload.kind, f.ns, appName))).To(BeFalse())
+		})
+	}
+
+	controls := true
+	for _, mark := range []struct {
+		name string
+		set  func(*unstructured.Unstructured)
+	}{
+		{"the Argo CD tracking annotation", func(u *unstructured.Unstructured) {
+			u.SetAnnotations(map[string]string{argoTrackingAnnotation: "app:example.com/Widget:ns/app"})
+		}},
+		{"a controller ownerReference", func(u *unstructured.Unstructured) {
+			u.SetOwnerReferences([]metav1.OwnerReference{
+				{APIVersion: "v1", Kind: "ConfigMap", Name: "other", UID: "other-uid", Controller: &controls}})
+		}},
+	} {
+		applyAndMark := func() *sopsv1alpha1.SopsManifest {
+			GinkgoHelper()
+			sm := f.create("w", manifest)
+			apply(sm)
+			u := live(widget(f.ns, appName))
+			mark.set(u)
+			Expect(k8sClient.Update(ctx, u)).To(Succeed())
+			return sm
+		}
+		expectLetGo := func() {
+			GinkgoHelper()
+			Expect(exists(widget(f.ns, appName))).To(BeTrue())
+			Expect(live(widget(f.ns, appName)).GetLabels()).NotTo(HaveKey(ownerLabel))
+		}
+
+		It("lets go of a target that got "+mark.name+" when the SopsManifest is deleted", func() {
+			remove(applyAndMark())
+			expectLetGo()
+		})
+
+		It("lets go of an old target that got "+mark.name+" after a rename", func() {
+			sm := applyAndMark()
+			f.update(sm, widgetManifest("two", oneHost))
+			apply(sm)
+			Expect(sm.Status.PreviousTargets).To(BeEmpty())
+			expectLetGo()
 		})
 	}
 })

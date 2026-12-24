@@ -39,17 +39,25 @@ const (
 	kubectlApplier = "kubectl"
 )
 
+// managedElsewhere says what manages u besides a SopsManifest, "" if nothing does.
+func managedElsewhere(u *unstructured.Unstructured) string {
+	if metav1.GetControllerOf(u) != nil {
+		return "another object controls it"
+	}
+	if _, tracked := u.GetAnnotations()[argoTrackingAnnotation]; tracked {
+		return "Argo CD manages it"
+	}
+	return ""
+}
+
 // checkOwner says whether sm may write the existing object u.
 func (r *SopsManifestReconciler) checkOwner(ctx context.Context, sm *sopsv1alpha1.SopsManifest,
 	u *unstructured.Unstructured) *failure {
 	conflict := func(message string) *failure {
 		return fail(sopsv1alpha1.ReasonConflict, "the object exists and "+message)
 	}
-	if metav1.GetControllerOf(u) != nil {
-		return conflict("another object controls it")
-	}
-	if _, tracked := u.GetAnnotations()[argoTrackingAnnotation]; tracked {
-		return conflict("Argo CD manages it")
+	if other := managedElsewhere(u); other != "" {
+		return conflict(other)
 	}
 	uid := types.UID(u.GetLabels()[ownerLabel])
 	if uid == sm.UID {
