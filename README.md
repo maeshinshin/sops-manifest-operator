@@ -66,6 +66,9 @@ helm install sops-manifest-operator ./dist/chart \
   --set manager.image.tag=dev
 ```
 
+With Podman instead of Docker, add `CONTAINER_TOOL=podman` to the `make`
+command.
+
 By default the operator can apply Secrets only. See
 [Allowed kinds](#allowed-kinds).
 
@@ -80,8 +83,10 @@ kubectl create secret generic age-key -n sops-system --from-file=keys.txt
 ```
 
 `age-keygen` prints the public key (the recipient). `-pq` asks for a
-post-quantum key; which kind is the default depends on the age version. Keep
-`keys.txt` out of Git and keep a copy somewhere safe.
+post-quantum key; which kind is the default depends on the age version. Where
+it is post-quantum, `-pq=false` makes an ordinary key. Post-quantum recipients
+need sops 3.12.0 or newer. Keep `keys.txt` out of Git and keep a copy somewhere
+safe.
 
 ## Encrypt a manifest
 
@@ -140,13 +145,48 @@ kubectl apply -f db.sops.yaml
 `config/samples/` holds encrypted examples of a Secret and an HTTPRoute, with a
 key that is public and for those samples only.
 
+## Use PGP instead
+
+Make a key, and give the key Secret its private key. `gpg` asks for a
+passphrase, which may be empty:
+
+```sh
+gpg --quick-gen-key sops@example.com default default never
+gpg --export-secret-keys --armor <fingerprint> > key.asc
+kubectl create namespace sops-system
+read -rs PASSPHRASE
+kubectl create secret generic pgp-key -n sops-system --from-file=key.asc \
+  --from-literal=passphrase="$PASSPHRASE"
+```
+
+In `.sops.yaml`, use `pgp:` with the fingerprint in place of `age:`:
+
+```yaml
+creation_rules:
+  - path_regex: \.sops\.yaml$
+    pgp: <fingerprint>
+    encrypted_regex: ^(data|stringData|hostnames|dnsNames)$
+    mac_only_encrypted: true
+```
+
+And in the `SopsManifest`, leaving `passphraseRef` out for a key without a
+passphrase:
+
+```yaml
+spec:
+  decryption:
+    pgp:
+      keyRef: {namespace: sops-system, name: pgp-key, key: key.asc}
+      passphraseRef: {namespace: sops-system, name: pgp-key, key: passphrase}
+```
+
 ## Fields
 
 | Field | Meaning |
 |---|---|
 | `spec.decryption.age.keyRef` | Secret key holding age identities, one per line. |
-| `spec.decryption.pgp.keyRef` | Secret key holding an armored PGP private key. |
-| `spec.decryption.pgp.passphraseRef` | Secret key holding its passphrase. Optional. |
+| `spec.decryption.pgp.keyRef` | Secret key holding armored PGP private keys. |
+| `spec.decryption.pgp.passphraseRef` | Secret key holding their one passphrase. Optional. |
 | `spec.deletionPolicy` | `Delete` (also when unset) or `Retain`: what happens to the target when it is no longer wanted. |
 | `spec.adopt` | `true` allows taking over an existing object that nothing manages. |
 | `manifest` | The object to apply. `apiVersion`, `kind` and `metadata.name` are plaintext. `metadata.namespace` is empty or that of the `SopsManifest`. |
@@ -345,6 +385,8 @@ deletion waits in the same way. Installing again finishes it, but that first
 
 ## Rotate a key
 
+With age:
+
 1. Add a new identity to `keys.txt`, keeping the old one, and update the key
    Secret:
 
@@ -371,6 +413,35 @@ deletion waits in the same way. Installing again finishes it, but that first
 3. When every `SopsManifest` is `Ready` for its new generation, remove the old
    identity from `keys.txt` and run the `kubectl` command of step 1 again.
 
+With PGP, the steps are the same:
+
+1. Make the new key with the same passphrase as the old one, add it to
+   `key.asc` and update the key Secret. `PASSPHRASE` is set as
+   [above](#use-pgp-instead); leave that flag out for keys without one:
+
+   ```sh
+   gpg --quick-gen-key sops-new@example.com default default never
+   gpg --export-secret-keys --armor <new-fingerprint> >> key.asc
+   kubectl create secret generic pgp-key -n sops-system --from-file=key.asc \
+     --from-literal=passphrase="$PASSPHRASE" \
+     --dry-run=client -o yaml | kubectl replace -f -
+   ```
+
+2. Put the new fingerprint in place of the old one in `.sops.yaml`. Then run
+   on every file, and push:
+
+   ```sh
+   sops updatekeys <file>
+   sops rotate -i <file>
+   ```
+
+3. When every `SopsManifest` is `Ready` for its new generation, write `key.asc`
+   again with the new key only and run the `kubectl` command of step 1 again:
+
+   ```sh
+   gpg --export-secret-keys --armor <new-fingerprint> > key.asc
+   ```
+
 The operator watches key Secrets and decrypts again when one changes.
 
 Rotation does not protect what is already in your Git history. **Change every
@@ -386,7 +457,8 @@ password, if that key may have leaked.
 | PGP, with or without passphrase | Cloud KMS, Vault |
 | | files with more than one key group (Shamir) |
 
-For PGP, export the key with `gpg --export-secret-keys --armor <fingerprint>`.
+For PGP, the key Secret may hold several keys, as one export of several
+fingerprints or as several exports one after the other.
 
 ## What is and is not detected
 
