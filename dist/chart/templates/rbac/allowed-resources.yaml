@@ -1,6 +1,9 @@
 {{- if .Values.rbac.namespaced }}
 {{- fail "rbac.namespaced is not supported: the operator watches SopsManifests in every namespace" }}
 {{- end }}
+{{- if not .Values.certManager.enabled }}
+{{- fail "certManager.enabled=false is not supported: cert-manager is required to issue the webhook certificate, without which the manager cannot start" }}
+{{- end }}
 {{- with .Values.allowedResources }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
