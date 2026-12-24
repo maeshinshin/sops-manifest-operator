@@ -37,5 +37,15 @@ jobs:
       - name: Verify kind installation
         run: kind version
 
+      - name: Install sops
+        env:
+          SOPS_VERSION: v3.13.3
+          SOPS_SHA256: e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
+        run: |
+          curl -fsSLo sops "https://github.com/getsops/sops/releases/download/${SOPS_VERSION}/sops-${SOPS_VERSION}.linux.amd64"
+          echo "${SOPS_SHA256}  sops" | sha256sum --check
+          sudo install -m 0755 sops /usr/local/bin/sops
+          rm sops
+
       - name: Running Test e2e
         run: make test-e2e
