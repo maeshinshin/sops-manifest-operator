@@ -191,6 +191,11 @@ func main() {
 			setupLog.Error(err, "Failed to create webhook", "webhook", "SopsManifest")
 			os.Exit(1)
 		}
+		// Ready before the webhook listens would refuse every SopsManifest for a moment.
+		if err := mgr.AddReadyzCheck("webhook", webhookServer.StartedChecker()); err != nil {
+			setupLog.Error(err, "Failed to set up webhook ready check")
+			os.Exit(1)
+		}
 	}
 	// +kubebuilder:scaffold:builder
 
