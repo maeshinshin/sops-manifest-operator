@@ -1,0 +1,5 @@
+allowedResources:
+  - apiGroups: [""]
+    resources: [secrets]
+  - apiGroups: [e2e.example.com]
+    resources: [widgets]
