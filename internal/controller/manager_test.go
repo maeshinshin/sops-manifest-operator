@@ -121,6 +121,24 @@ var _ = Describe("Manager", func() {
 		Eventually(reasonOf(user)).WithTimeout(10 * time.Second).Should(Equal(sopsv1alpha1.ReasonDecryptFailed))
 	})
 
+	It("waits no longer than the resync period before it tries again", func() {
+		skip := true
+		mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+			Scheme:     k8sClient.Scheme(),
+			Metrics:    metricsserver.Options{BindAddress: "0"},
+			Controller: config.Controller{SkipNameValidation: &skip},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		r := &SopsManifestReconciler{Client: mgr.GetClient()}
+		Expect(r.SetupWithManager(mgr)).To(Succeed())
+		Expect(r.rateLimiter).NotTo(BeNil(), "controller-runtime would wait up to 1000 seconds")
+		var longest time.Duration
+		for range 30 {
+			longest = max(longest, r.rateLimiter.When(reconcile.Request{}))
+		}
+		Expect(longest).To(Equal(resyncPeriod))
+	})
+
 	It("never shows a value that the API server quotes in a rejection", func() {
 		const value, second = "Leaked_Value_one", "Leaked_Value_two"
 		startManager(f.ns)

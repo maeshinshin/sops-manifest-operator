@@ -53,7 +53,7 @@ type SopsManifestReconciler struct {
 	// through a cache. SetupWithManager makes one if it is nil.
 	Direct client.Client
 
-	rateLimiter workqueue.TypedRateLimiter[reconcile.Request] // nil is the default; tests slow it down
+	rateLimiter workqueue.TypedRateLimiter[reconcile.Request] // set by SetupWithManager if nil; tests slow it down
 }
 
 // +kubebuilder:rbac:groups=sops.maeshin.dev,resources=sopsmanifests,verbs=get;list;watch;update;patch
@@ -274,6 +274,11 @@ func (r *SopsManifestReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		})
 	if err != nil {
 		return err
+	}
+	if r.rateLimiter == nil {
+		// The default waits up to 1000 seconds: a failure must not outlast a resync.
+		r.rateLimiter = workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](
+			5*time.Millisecond, resyncPeriod)
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&sopsv1alpha1.SopsManifest{}).
