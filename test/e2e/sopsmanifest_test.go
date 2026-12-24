@@ -228,6 +228,39 @@ spec:
 			expectReady("rotated", "True", "Applied")
 		})
 
+		It("refuses a SopsManifest from an author without rights on the target", func() {
+			const author = "e2e-author"
+			for _, args := range [][]string{
+				{"role", "author", "--verb=get,create", "--resource=sopsmanifests.sops.maeshin.dev"},
+				{"role", "key-reader", "--verb=get", "--resource=secrets", "--resource-name=age-key"},
+				{"rolebinding", "author", "--role=author", "--user=" + author},
+				{"rolebinding", "key-reader", "--role=key-reader", "--user=" + author},
+			} {
+				_, err := kubectl(append([]string{"create", "-n", testNamespace}, args...)...)
+				Expect(err).NotTo(HaveOccurred())
+			}
+			file := writeManifest(dir, "refused", "age-key", identity, secretObject("refused"))
+			// The output, not the error: the error quotes it, with every quote escaped.
+			Eventually(func() string {
+				out, _ := kubectl("create", "-f", file, "--as="+author)
+				return out
+			}).Should(ContainSubstring(`you need permission to create secrets "refused"`))
+		})
+
+		It("deletes the Secret with its SopsManifest, without an ownerReference on it", func() {
+			apply(writeManifest(dir, "removed", "age-key", identity, secretObject("removed")))
+			expectReady("removed", "True", "Applied")
+			out, err := kubectl("get", "secret", "removed", "-n", testNamespace,
+				"-o", "jsonpath={.metadata.ownerReferences}")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(out).To(BeEmpty())
+
+			_, err = kubectl("delete", "sopsmanifest", "removed", "-n", testNamespace, "--timeout=2m")
+			Expect(err).NotTo(HaveOccurred())
+			_, err = kubectl("get", "secret", "removed", "-n", testNamespace)
+			Expect(err).To(MatchError(ContainSubstring("NotFound")))
+		})
+
 		It("refuses a kind outside allowedResources", func() {
 			apply(writeManifest(dir, "not-allowed", "age-key", identity, `apiVersion: v1
 kind: ConfigMap
