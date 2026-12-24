@@ -168,7 +168,9 @@ func (r *SopsManifestReconciler) release(ctx context.Context, sm *sopsv1alpha1.S
 		return ignoreGone(r.disown(ctx, u))
 	}
 	uid, version := u.GetUID(), u.GetResourceVersion()
-	return ignoreGone(r.Direct.Delete(ctx, u, client.Preconditions{UID: &uid, ResourceVersion: &version}))
+	// Without a policy the API server leaves the pods of a Job or ReplicationController running.
+	return ignoreGone(r.Direct.Delete(ctx, u, client.Preconditions{UID: &uid, ResourceVersion: &version},
+		client.PropagationPolicy(metav1.DeletePropagationBackground)))
 }
 
 // disown takes the label of the operator off u.

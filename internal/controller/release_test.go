@@ -327,4 +327,33 @@ var _ = Describe("Release", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(live(widget(f.ns, appName)).GetUID()).To(Equal(before))
 	})
+
+	// The API server orphans the pods of these two unless a delete says otherwise.
+	for _, workload := range []struct{ apiVersion, kind, spec string }{
+		{"batch/v1", "Job",
+			`{"template":{"spec":{"restartPolicy":"Never","containers":[{"name":"a","image":"example.com/a"}]}}}`},
+		{"v1", "ReplicationController", `{"selector":{"a":"b"},"template":{"metadata":{"labels":{"a":"b"}},` +
+			`"spec":{"containers":[{"name":"a","image":"example.com/a"}]}}}`},
+	} {
+		of := func(name string) string {
+			return `{"apiVersion":"` + workload.apiVersion + `","kind":"` + workload.kind +
+				`","metadata":{"name":"` + name + `"},"spec":` + workload.spec + `}`
+		}
+
+		It("deletes a "+workload.kind+" without orphaning its pods", func() {
+			sm := f.create("w", of(appName))
+			apply(sm)
+			remove(sm)
+			// envtest has no garbage collector: an orphaning delete leaves the object with a finalizer.
+			Expect(exists(object(workload.apiVersion, workload.kind, f.ns, appName))).To(BeFalse())
+		})
+
+		It("deletes the old "+workload.kind+" of a renamed target without orphaning its pods", func() {
+			sm := f.create("w", of(appName))
+			apply(sm)
+			f.update(sm, of("two"))
+			apply(sm)
+			Expect(exists(object(workload.apiVersion, workload.kind, f.ns, appName))).To(BeFalse())
+		})
+	}
 })
