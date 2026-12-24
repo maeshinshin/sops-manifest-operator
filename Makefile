@@ -144,6 +144,10 @@ docker-buildx: ## Build and push docker image for the manager for cross-platform
 	- $(CONTAINER_TOOL) buildx rm sops-manifest-operator-builder
 	rm Dockerfile.cross
 
+.PHONY: chart
+chart: ## Refresh the generated parts of the Helm chart from config/.
+	$(KUBEBUILDER) edit --plugins=helm/v2-alpha
+
 .PHONY: build-installer
 build-installer: manifests generate kustomize ## Generate a consolidated YAML with CRDs and deployment.
 	mkdir -p dist
@@ -185,6 +189,7 @@ $(LOCALBIN):
 ## Tool Binaries
 KUBECTL ?= kubectl
 KIND ?= kind
+KUBEBUILDER ?= kubebuilder
 KUSTOMIZE ?= $(LOCALBIN)/kustomize
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest

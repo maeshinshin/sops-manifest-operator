@@ -17,10 +17,27 @@ spec:
     singular: sopsmanifest
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+      name: Reason
+      type: string
+    - jsonPath: .status.target.kind
+      name: Target Kind
+      type: string
+    - jsonPath: .status.target.name
+      name: Target Name
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: SopsManifest is the Schema for the sopsmanifests API
+        description: SopsManifest holds one manifest encrypted with SOPS. The operator
+          decrypts and applies it.
         properties:
           apiVersion:
             description: |-
@@ -37,30 +54,126 @@ spec:
               In CamelCase.
               More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
             type: string
+          manifest:
+            description: manifest is the object to apply. Its apiVersion, kind and
+              metadata.name stay in plaintext.
+            type: object
+            x-kubernetes-embedded-resource: true
+            x-kubernetes-preserve-unknown-fields: true
           metadata:
             type: object
+          sops:
+            description: sops is the metadata that the sops command writes.
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
           spec:
-            description: spec defines the desired state of SopsManifest
+            description: spec says how to decrypt the manifest and how to treat its
+              target.
             properties:
-              foo:
-                description: foo is an example field of SopsManifest. Edit sopsmanifest_types.go
-                  to remove/update
+              adopt:
+                description: |-
+                  adopt allows taking over an existing object that nothing else manages.
+                  Unset means that such an object is left alone and reported as a conflict.
+                type: boolean
+              decryption:
+                description: decryption names the key to decrypt with.
+                properties:
+                  age:
+                    description: age decrypts with age identities.
+                    properties:
+                      keyRef:
+                        description: |-
+                          keyRef points at an identities file: one AGE-SECRET-KEY-... per line.
+                          Several identities may be listed, which is how keys are rotated.
+                        properties:
+                          key:
+                            description: key inside the Secret's data
+                            minLength: 1
+                            type: string
+                          name:
+                            description: name of the Secret
+                            minLength: 1
+                            type: string
+                          namespace:
+                            description: namespace of the Secret. Unset means the
+                              namespace of the SopsManifest.
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
+                    required:
+                    - keyRef
+                    type: object
+                  pgp:
+                    description: pgp decrypts with a PGP private key.
+                    properties:
+                      keyRef:
+                        description: keyRef points at an armored private key.
+                        properties:
+                          key:
+                            description: key inside the Secret's data
+                            minLength: 1
+                            type: string
+                          name:
+                            description: name of the Secret
+                            minLength: 1
+                            type: string
+                          namespace:
+                            description: namespace of the Secret. Unset means the
+                              namespace of the SopsManifest.
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
+                      passphraseRef:
+                        description: passphraseRef points at the passphrase of the
+                          private key, if it has one.
+                        properties:
+                          key:
+                            description: key inside the Secret's data
+                            minLength: 1
+                            type: string
+                          name:
+                            description: name of the Secret
+                            minLength: 1
+                            type: string
+                          namespace:
+                            description: namespace of the Secret. Unset means the
+                              namespace of the SopsManifest.
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
+                    required:
+                    - keyRef
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: exactly one of the fields in [age pgp] must be set
+                  rule: '[has(self.age),has(self.pgp)].filter(x,x==true).size() ==
+                    1'
+              deletionPolicy:
+                description: |-
+                  deletionPolicy says whether the target is deleted with the SopsManifest (Delete)
+                  or left in place (Retain). Unset means Delete.
+                enum:
+                - Delete
+                - Retain
                 type: string
+            required:
+            - decryption
             type: object
           status:
             description: status defines the observed state of SopsManifest
             properties:
               conditions:
-                description: |-
-                  conditions represent the current state of the SopsManifest resource.
-                  Each condition has a unique type and reflects the status of a specific aspect of the resource.
-
-                  Standard condition types include:
-                  - "Available": the resource is fully functional
-                  - "Progressing": the resource is being created or updated
-                  - "Degraded": the resource failed to reach or maintain its desired state
-
-                  The status of each condition is one of True, False, or Unknown.
+                description: conditions holds the Ready condition.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -119,8 +232,36 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              observedGeneration:
+                description: observedGeneration is the generation the conditions were
+                  set for.
+                format: int64
+                type: integer
+              target:
+                description: target is the object that was applied last.
+                properties:
+                  apiVersion:
+                    description: apiVersion of the target
+                    type: string
+                  kind:
+                    description: kind of the target
+                    type: string
+                  name:
+                    description: name of the target
+                    type: string
+                  namespace:
+                    description: namespace of the target. Empty for a cluster-scoped
+                      target.
+                    type: string
+                required:
+                - apiVersion
+                - kind
+                - name
+                type: object
             type: object
         required:
+        - manifest
+        - sops
         - spec
         type: object
     served: true
