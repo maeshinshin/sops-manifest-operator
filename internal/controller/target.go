@@ -19,16 +19,13 @@ package controller
 import (
 	"context"
 	"encoding/base64"
-	"slices"
 
-	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	sopsv1alpha1 "github.com/maeshinshin/sops-manifest-operator/api/v1alpha1"
 )
@@ -98,11 +95,6 @@ func (r *SopsManifestReconciler) decode(sm *sopsv1alpha1.SopsManifest, plaintext
 	if err := unstructured.SetNestedField(u.Object, string(sm.UID), "metadata", "labels", ownerLabel); err != nil {
 		return invalid("manifest.metadata.labels must be a map")
 	}
-	if ref.Namespace != "" && sm.Spec.DeletionPolicy != sopsv1alpha1.DeletionPolicyRetain {
-		if err := controllerutil.SetControllerReference(sm, u, r.Scheme); err != nil {
-			return invalid("manifest.metadata.ownerReferences must not name a controller")
-		}
-	}
 	return u, nil
 }
 
@@ -152,7 +144,7 @@ func (r *SopsManifestReconciler) write(ctx context.Context, sm *sopsv1alpha1.Sop
 }
 
 // release lets go of an object that is no longer the target: it deletes it, or
-// with Retain takes the label and ownerReference off. Only an object that still
+// with Retain takes the label off. Only an object that still
 // carries the UID of sm is touched, and never the one with the UID applied,
 // which is the same object under another apiVersion.
 func (r *SopsManifestReconciler) release(ctx context.Context, sm *sopsv1alpha1.SopsManifest,
@@ -165,24 +157,16 @@ func (r *SopsManifestReconciler) release(ctx context.Context, sm *sopsv1alpha1.S
 		return nil
 	}
 	if sm.Spec.DeletionPolicy == sopsv1alpha1.DeletionPolicyRetain {
-		return ignoreGone(r.disown(ctx, sm, u, true))
+		return ignoreGone(r.disown(ctx, u))
 	}
 	uid, version := u.GetUID(), u.GetResourceVersion()
 	return ignoreGone(r.Direct.Delete(ctx, u, client.Preconditions{UID: &uid, ResourceVersion: &version}))
 }
 
-// disown takes the ownerReference of sm, and with dropLabel its label, off u.
-func (r *SopsManifestReconciler) disown(ctx context.Context, sm *sopsv1alpha1.SopsManifest,
-	u *unstructured.Unstructured, dropLabel bool) error {
+// disown takes the label of the operator off u.
+func (r *SopsManifestReconciler) disown(ctx context.Context, u *unstructured.Unstructured) error {
 	before := u.DeepCopy()
-	u.SetOwnerReferences(slices.DeleteFunc(u.GetOwnerReferences(),
-		func(o metav1.OwnerReference) bool { return o.UID == sm.UID }))
-	if dropLabel {
-		unstructured.RemoveNestedField(u.Object, "metadata", "labels", ownerLabel)
-	}
-	if equality.Semantic.DeepEqual(before, u) {
-		return nil
-	}
+	unstructured.RemoveNestedField(u.Object, "metadata", "labels", ownerLabel)
 	return r.Direct.Patch(ctx, u, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 }
 

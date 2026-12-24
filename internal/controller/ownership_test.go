@@ -52,12 +52,11 @@ var _ = Describe("Ownership", func() {
 	}
 	manifest := widgetManifest(appName, oneHost)
 
-	It("updates an object it created, which carries its label and its ownerReference", func() {
+	It("updates an object it created, which carries its label", func() {
 		sm := f.create("w", manifest)
 		apply(sm)
 		w := live(widget(f.ns, appName))
 		Expect(w.GetLabels()).To(HaveKeyWithValue(ownerLabel, string(sm.UID)))
-		Expect(metav1.IsControlledBy(w, sm)).To(BeTrue())
 		for _, entry := range w.GetManagedFields() {
 			Expect(entry.Operation).To(Equal(metav1.ManagedFieldsOperationApply))
 		}

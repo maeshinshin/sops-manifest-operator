@@ -24,7 +24,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/workqueue"
@@ -49,7 +48,6 @@ const resyncPeriod = 5 * time.Minute
 // SopsManifestReconciler reconciles a SopsManifest object
 type SopsManifestReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
 	// Direct reads SopsManifests and Secrets and reads and writes targets, never
 	// through a cache. SetupWithManager makes one if it is nil.
 	Direct client.Client
@@ -93,9 +91,9 @@ func (r *SopsManifestReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 func (r *SopsManifestReconciler) reconcile(ctx context.Context, sm *sopsv1alpha1.SopsManifest,
 	stored *sopsv1alpha1.SopsManifestStatus) *failure {
-	// What the record needs under the policy is settled before anything that
-	// can fail, so that a SopsManifest without its key can still be deleted.
-	if f := r.followPolicy(ctx, sm); f != nil {
+	// Settled before anything that can fail: a SopsManifest without its key must
+	// still delete its target, or with Retain leave it.
+	if f := r.setFinalizer(ctx, sm, sm.Spec.DeletionPolicy != sopsv1alpha1.DeletionPolicyRetain); f != nil {
 		return f
 	}
 	t, f := r.resolve(sm)
@@ -125,13 +123,6 @@ func (r *SopsManifestReconciler) reconcile(ctx context.Context, sm *sopsv1alpha1
 			return f
 		}
 	}
-	// An ownerReference cannot stand for a cluster-scoped target.
-	finalized := t.ref.Namespace == "" && sm.Spec.DeletionPolicy != sopsv1alpha1.DeletionPolicyRetain
-	if finalized {
-		if f := r.setFinalizer(ctx, sm, true); f != nil {
-			return f
-		}
-	}
 	if err := r.write(ctx, sm, u, current); err != nil {
 		return apiFailure(err, t.resource, "applying")
 	}
@@ -142,36 +133,6 @@ func (r *SopsManifestReconciler) reconcile(ctx context.Context, sm *sopsv1alpha1
 		}
 	}
 	sm.Status.Target = &t.ref
-	if !finalized {
-		return r.setFinalizer(ctx, sm, false)
-	}
-	return nil
-}
-
-// followPolicy brings the finalizer, and the ownerReference of the recorded
-// target, in line with the deletion policy.
-func (r *SopsManifestReconciler) followPolicy(ctx context.Context, sm *sopsv1alpha1.SopsManifest) *failure {
-	recorded := sm.Status.Target
-	if sm.Spec.DeletionPolicy != sopsv1alpha1.DeletionPolicyRetain {
-		if recorded != nil && recorded.Namespace == "" {
-			return r.setFinalizer(ctx, sm, true)
-		}
-		return nil
-	}
-	if f := r.setFinalizer(ctx, sm, false); f != nil {
-		return f
-	}
-	if recorded == nil || recorded.Namespace == "" {
-		return nil
-	}
-	u := emptyObject(*recorded)
-	err := r.Direct.Get(ctx, client.ObjectKeyFromObject(u), u)
-	if err == nil {
-		err = r.disown(ctx, sm, u, false)
-	}
-	if err = ignoreGone(err); err != nil {
-		return apiFailure(err, r.resourceOf(*recorded), "releasing")
-	}
 	return nil
 }
 

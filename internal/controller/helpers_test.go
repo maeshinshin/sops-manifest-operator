@@ -147,7 +147,7 @@ func retain(sm *sopsv1alpha1.SopsManifest) {
 }
 
 func newReconciler() *SopsManifestReconciler {
-	return &SopsManifestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Direct: k8sClient}
+	return &SopsManifestReconciler{Client: k8sClient, Direct: k8sClient}
 }
 
 func reconcileWith(r *SopsManifestReconciler, sm *sopsv1alpha1.SopsManifest) (reconcile.Result, error) {

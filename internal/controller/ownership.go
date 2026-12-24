@@ -45,7 +45,7 @@ func (r *SopsManifestReconciler) checkOwner(ctx context.Context, sm *sopsv1alpha
 	conflict := func(message string) *failure {
 		return fail(sopsv1alpha1.ReasonConflict, "the object exists and "+message)
 	}
-	if owner := metav1.GetControllerOf(u); owner != nil && owner.UID != sm.UID {
+	if metav1.GetControllerOf(u) != nil {
 		return conflict("another object controls it")
 	}
 	if _, tracked := u.GetAnnotations()[argoTrackingAnnotation]; tracked {

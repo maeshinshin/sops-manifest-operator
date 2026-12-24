@@ -54,7 +54,7 @@ func startManager(namespace string) *SopsManifestReconciler {
 		Controller: config.Controller{SkipNameValidation: &skip},
 	})
 	Expect(err).NotTo(HaveOccurred())
-	r := &SopsManifestReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
+	r := &SopsManifestReconciler{Client: mgr.GetClient(),
 		rateLimiter: workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](time.Hour, time.Hour)}
 	Expect(r.SetupWithManager(mgr)).To(Succeed())
 	running, stop := context.WithCancel(ctx)

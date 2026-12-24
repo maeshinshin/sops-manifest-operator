@@ -20,7 +20,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -60,11 +59,55 @@ var _ = Describe("Release", func() {
 	}
 	manifest := widgetManifest(appName, oneHost)
 
-	It("gives a namespaced target with Delete an ownerReference and the SopsManifest no finalizer", func() {
+	It("holds a finalizer for a namespaced target with Delete and gives it no ownerReference", func() {
 		sm := f.create("w", manifest)
 		apply(sm)
-		Expect(metav1.IsControlledBy(live(widget(f.ns, appName)), sm)).To(BeTrue())
-		Expect(sm.Finalizers).To(BeEmpty())
+		Expect(live(widget(f.ns, appName)).GetOwnerReferences()).To(BeEmpty())
+		Expect(sm.Finalizers).To(Equal([]string{targetFinalizer}))
+		remove(sm)
+		Expect(exists(widget(f.ns, appName))).To(BeFalse())
+	})
+
+	It("keeps the target when Retain and the deletion both come before a reconcile", func() {
+		sm := f.create("w", manifest)
+		apply(sm)
+		f.update(sm, manifest, retain)
+		remove(sm)
+		// envtest has no garbage collector: an ownerReference is what would delete it.
+		Expect(live(widget(f.ns, appName)).GetOwnerReferences()).To(BeEmpty())
+	})
+
+	It("deletes the target after Retain became Delete while the key is missing", func() {
+		sm := f.create("w", manifest, retain)
+		apply(sm)
+		f.update(sm, manifest, func(sm *sopsv1alpha1.SopsManifest) {
+			sm.Spec.DeletionPolicy = sopsv1alpha1.DeletionPolicyDelete
+			sm.Spec.Decryption.Age.KeyRef.Name = absent
+		})
+		refuse(sm, sopsv1alpha1.ReasonKeyUnavailable)
+		remove(sm)
+		Expect(exists(widget(f.ns, appName))).To(BeFalse())
+	})
+
+	It("finishes after a Secret was deleted by hand, and the name applies again", func() {
+		manifest := secretManifest(`"stringData":{"a":"one"}`)
+		sm := f.create("s", manifest)
+		apply(sm)
+		Expect(secret(f.ns, appName).OwnerReferences).To(BeEmpty())
+		Expect(k8sClient.Delete(ctx, secret(f.ns, appName))).To(Succeed())
+		remove(sm)
+		apply(f.create("s", manifest))
+		Expect(secret(f.ns, appName).Data).To(HaveKeyWithValue("a", []byte("one")))
+	})
+
+	It("deletes a SopsManifest in Conflict and leaves the foreign object alone", func() {
+		Expect(k8sClient.Create(ctx, widget(f.ns, appName))).To(Succeed())
+		before := live(widget(f.ns, appName)).GetResourceVersion()
+		sm := f.create("w", manifest)
+		refuse(sm, sopsv1alpha1.ReasonConflict)
+		Expect(sm.Finalizers).To(Equal([]string{targetFinalizer}))
+		remove(sm)
+		Expect(live(widget(f.ns, appName)).GetResourceVersion()).To(Equal(before))
 	})
 
 	It("holds a finalizer for a cluster-scoped target with Delete and deletes it without the key", func() {
@@ -88,7 +131,7 @@ var _ = Describe("Release", func() {
 		Expect(exists(clusterWidget())).To(BeTrue())
 	})
 
-	It("drops the finalizer and the ownerReference on a change to Retain even without the key", func() {
+	It("drops the finalizer on a change to Retain even without the key", func() {
 		c := f.create("c", clusterManifest())
 		apply(c)
 		w := f.create("w", manifest)
@@ -102,7 +145,7 @@ var _ = Describe("Release", func() {
 		Expect(c.Finalizers).To(BeEmpty())
 		f.update(w, manifest, noKey)
 		refuse(w, sopsv1alpha1.ReasonKeyUnavailable)
-		Expect(live(widget(f.ns, appName)).GetOwnerReferences()).To(BeEmpty())
+		Expect(w.Finalizers).To(BeEmpty())
 	})
 
 	It("finishes deletion when the cluster-scoped target is already gone", func() {
@@ -176,21 +219,19 @@ var _ = Describe("Release", func() {
 		Expect(exists(clusterWidget())).To(BeFalse())
 		Expect(exists(widget(f.ns, appName))).To(BeTrue())
 		Expect(sm.Status.Target.Kind).To(Equal("Widget"))
-		Expect(sm.Finalizers).To(BeEmpty())
 		f.update(sm, widgetManifest("next", oneHost))
 		apply(sm)
 		Expect(exists(widget(f.ns, appName))).To(BeFalse())
 		Expect(exists(widget(f.ns, "next"))).To(BeTrue())
 	})
 
-	It("keeps the old target without its label and ownerReference under Retain", func() {
+	It("keeps the old target without its label under Retain", func() {
 		sm := f.create("w", manifest, retain)
 		apply(sm)
 		f.update(sm, widgetManifest("next", oneHost))
 		apply(sm)
 		old := live(widget(f.ns, appName))
 		Expect(old.GetLabels()).NotTo(HaveKey(ownerLabel))
-		Expect(old.GetOwnerReferences()).To(BeEmpty())
 		Expect(sm.Status.Target.Name).To(Equal("next"))
 	})
 
