@@ -31,5 +31,11 @@ jobs:
           git diff --exit-code
           test -z "$(git status --porcelain)"
 
+      - name: Check the notices and the Go version of the image
+        run: |
+          make notices
+          git diff --exit-code
+          grep -q "golang:$(go list -m -f '{{.GoVersion}}')@" Dockerfile
+
       - name: Running Tests
         run: make test
