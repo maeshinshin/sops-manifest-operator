@@ -11,8 +11,8 @@ metadata:
   namespace: {{ .Release.Namespace }}
 spec:
   dnsNames:
-  - {{ include "sops-manifest-operator.resourceName" (dict "suffix" "controller-manager-metrics-service" "context" $) }}.{{ include "sops-manifest-operator.namespaceName" $ }}.svc
-  - {{ include "sops-manifest-operator.resourceName" (dict "suffix" "controller-manager-metrics-service" "context" $) }}.{{ include "sops-manifest-operator.namespaceName" $ }}.svc.cluster.local
+  - {{ include "sops-manifest-operator.resourceName" (dict "suffix" "controller-manager-metrics-service" "context" $) }}.{{ .Release.Namespace }}.svc
+  - {{ include "sops-manifest-operator.resourceName" (dict "suffix" "controller-manager-metrics-service" "context" $) }}.{{ .Release.Namespace }}.svc.cluster.local
   issuerRef:
     kind: Issuer
     name: {{ include "sops-manifest-operator.resourceName" (dict "suffix" "selfsigned-issuer" "context" $) }}

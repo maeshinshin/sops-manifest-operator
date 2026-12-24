@@ -43,7 +43,7 @@ jobs:
           git diff --exit-code
           test -z "$(git status --porcelain)"
 
-      - name: Check the allowed resources rendering
+      - name: Check the chart rendering
         run: |
           # Prints the ClusterRole's rules and the binding's role and ServiceAccount.
           render() {
@@ -58,6 +58,34 @@ jobs:
           added='[{"apiGroups":[""],"resources":["secrets"]},{"apiGroups":["gateway.networking.k8s.io"],"resources":["httproutes"]}]'
           test "$(render --set-json "allowedResources=${added}")" = "[${secrets},${routes}]"$'\n'"${binding}"
           test -z "$(render --set-json 'allowedResources=[]')"
+
+          # The manager serves metrics with the certificate exactly when the chart renders it.
+          path=/tmp/k8s-metrics-server/metrics-certs
+          rendered=0
+          for flags in {true,false},{true,false},{true,false}; do
+            IFS=, read -r certs metrics secure <<<"$flags"
+            set -- template sops-manifest-operator ./dist/chart \
+              --set "certManager.enabled=${certs},metrics.enabled=${metrics},metrics.secure=${secure}"
+            # The chart refuses to render without cert-manager, so there is nothing to compare.
+            if test "$certs" = false; then
+              if helm "$@" >/dev/null 2>&1; then exit 1; fi
+              continue
+            fi
+            out=$(helm "$@")
+            cert=$(yq 'select(.metadata.name == "sops-manifest-operator-metrics-certs") | .spec.secretName' <<<"$out")
+            got=$(yq 'select(.kind == "Deployment")' <<<"$out" | yq '.spec.template.spec | [
+              (.containers[0].volumeMounts[] | select(.name == "metrics-certs") | .mountPath),
+              (.volumes[] | select(.name == "metrics-certs") | .secret.secretName),
+              (.containers[0].args[] | select(. == "--metrics-cert-path=*"))] | join(" ")')
+            echo "certManager,metrics,secure=${flags}: certificate '${cert}', manager '${got}'"
+            want=
+            if test -n "$cert"; then
+              want="${path} ${cert} --metrics-cert-path=${path}"
+              rendered=$((rendered + 1))
+            fi
+            test "$got" = "$want"
+          done
+          test "$rendered" = 1
 
       - name: Install kind
         env:
