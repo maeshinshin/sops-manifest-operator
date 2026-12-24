@@ -246,6 +246,74 @@ var _ = Describe("Release", func() {
 		Expect(sm.Status.Target.Name).To(Equal("app"))
 	})
 
+	named := func(name string) *unstructured.Unstructured {
+		return object("example.com/v1", "ClusterWidget", "", cluster+"-"+name)
+	}
+	namedManifest := func(name string) string {
+		return `{"apiVersion":"example.com/v1","kind":"ClusterWidget","metadata":{"name":"` + cluster + "-" + name + `"}}`
+	}
+	// stuck moves a SopsManifest from a to b while a cannot be deleted.
+	stuck := func() *sopsv1alpha1.SopsManifest {
+		GinkgoHelper()
+		sm := f.create("c", namedManifest("a"))
+		apply(sm)
+		f.update(sm, namedManifest("b"))
+		r := newReconciler()
+		r.Direct = noDelete{k8sClient}
+		_, err := reconcileWith(r, sm)
+		Expect(err).To(HaveOccurred())
+		expectReady(sm, sopsv1alpha1.ReasonApplyFailed)
+		Expect(exists(named("a"))).To(BeTrue())
+		return sm
+	}
+
+	It("keeps the old target while the new one fails to apply", func() {
+		sm := f.create("w", manifest)
+		apply(sm)
+		f.update(sm, widgetManifest("next", "Not_A_Host"))
+		refuse(sm, sopsv1alpha1.ReasonApplyFailed)
+		Expect(exists(widget(f.ns, appName))).To(BeTrue())
+		Expect(sm.Status.Target.Name).To(Equal("next"))
+		Expect(sm.Status.PreviousTargets).To(HaveExactElements(HaveField("Name", appName)))
+		f.update(sm, widgetManifest("next", oneHost))
+		apply(sm)
+		Expect(exists(widget(f.ns, appName))).To(BeFalse())
+		Expect(sm.Status.PreviousTargets).To(BeEmpty())
+	})
+
+	It("releases every target it still holds when the target moves again", func() {
+		sm := stuck()
+		f.update(sm, namedManifest("c"))
+		apply(sm)
+		Expect(exists(named("a"))).To(BeFalse())
+		Expect(exists(named("b"))).To(BeFalse())
+		Expect(exists(named("c"))).To(BeTrue())
+		Expect(sm.Status.PreviousTargets).To(BeEmpty())
+	})
+
+	It("releases every target it still holds on deletion", func() {
+		sm := stuck()
+		f.update(sm, namedManifest("c"))
+		r := newReconciler()
+		r.Direct = noDelete{k8sClient}
+		_, err := reconcileWith(r, sm)
+		Expect(err).To(HaveOccurred())
+		remove(sm)
+		for _, name := range []string{"a", "b", "c"} {
+			Expect(exists(named(name))).To(BeFalse(), name)
+		}
+	})
+
+	It("does not delete a target that becomes current again", func() {
+		sm := stuck()
+		before := live(named("a")).GetUID()
+		f.update(sm, namedManifest("a"))
+		apply(sm)
+		Expect(live(named("a")).GetUID()).To(Equal(before))
+		Expect(exists(named("b"))).To(BeFalse())
+		Expect(sm.Status.PreviousTargets).To(BeEmpty())
+	})
+
 	It("does not release the object it has just applied under another apiVersion", func() {
 		sm := f.create("w", manifest)
 		apply(sm)

@@ -234,8 +234,38 @@ spec:
                   set for.
                 format: int64
                 type: integer
+              previousTargets:
+                description: |-
+                  previousTargets are targets no longer wanted that the operator has not yet
+                  deleted, or with Retain let go of. An entry goes once that has happened.
+                items:
+                  description: TargetReference identifies the object a SopsManifest
+                    applies.
+                  properties:
+                    apiVersion:
+                      description: apiVersion of the target
+                      type: string
+                    kind:
+                      description: kind of the target
+                      type: string
+                    name:
+                      description: name of the target
+                      type: string
+                    namespace:
+                      description: namespace of the target. Empty for a cluster-scoped
+                        target.
+                      type: string
+                  required:
+                  - apiVersion
+                  - kind
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
               target:
-                description: target is the object that was applied last.
+                description: |-
+                  target is the current target. It is recorded before it is first applied, so it
+                  may name an object that has not been applied yet.
                 properties:
                   apiVersion:
                     description: apiVersion of the target

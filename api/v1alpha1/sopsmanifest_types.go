@@ -149,9 +149,16 @@ type SopsManifestStatus struct {
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
-	// target is the object that was applied last.
+	// target is the current target. It is recorded before it is first applied, so it
+	// may name an object that has not been applied yet.
 	// +optional
 	Target *TargetReference `json:"target,omitempty"`
+
+	// previousTargets are targets no longer wanted that the operator has not yet
+	// deleted, or with Retain let go of. An entry goes once that has happened.
+	// +listType=atomic
+	// +optional
+	PreviousTargets []TargetReference `json:"previousTargets,omitempty"`
 }
 
 // +kubebuilder:object:root=true

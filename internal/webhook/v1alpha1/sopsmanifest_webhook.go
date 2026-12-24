@@ -154,25 +154,36 @@ func (v *SopsManifestCustomValidator) authorize(ctx context.Context, oldObj, obj
 		}
 	}
 
-	// The operator deletes status.target when the target moves away from it.
-	// Retain becoming Delete on the same target is covered by the delete above.
-	if oldObj == nil || retain || oldObj.Status.Target == nil || *oldObj.Status.Target == target {
+	// The operator deletes what status says it holds. Retain becoming Delete on the
+	// same target is covered by the delete above.
+	if oldObj == nil || retain {
 		return nil
 	}
-	old := oldObj.Status.Target
-	oldGV, err := schema.ParseGroupVersion(old.APIVersion)
-	if err != nil {
-		return fmt.Errorf("status.target: %w", err)
+	held := oldObj.Status.PreviousTargets
+	if t := oldObj.Status.Target; t != nil {
+		held = append([]sopsv1alpha1.TargetReference{*t}, held...)
 	}
-	// Any served version will do: rights do not depend on it.
-	oldMapping, err := v.Mapper.RESTMapping(schema.GroupKind{Group: oldGV.Group, Kind: old.Kind})
-	if meta.IsNoMatchError(err) {
-		return nil
+	for _, old := range held {
+		if old == target {
+			continue
+		}
+		oldGV, err := schema.ParseGroupVersion(old.APIVersion)
+		if err != nil {
+			return fmt.Errorf("status: %w", err)
+		}
+		// Any served version will do: rights do not depend on it.
+		oldMapping, err := v.Mapper.RESTMapping(schema.GroupKind{Group: oldGV.Group, Kind: old.Kind})
+		if meta.IsNoMatchError(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("looking up apiVersion %q, kind %q: %w", old.APIVersion, old.Kind, err)
+		}
+		if err := need("delete", oldMapping.Resource, old.Namespace, old.Name); err != nil {
+			return err
+		}
 	}
-	if err != nil {
-		return fmt.Errorf("looking up apiVersion %q, kind %q: %w", old.APIVersion, old.Kind, err)
-	}
-	return need("delete", oldMapping.Resource, old.Namespace, old.Name)
+	return nil
 }
 
 // sameJSON reports whether a and b are the same JSON value. Numbers are compared

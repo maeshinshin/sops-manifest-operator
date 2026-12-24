@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"filippo.io/age"
@@ -272,6 +273,13 @@ func (c *interfering) Create(ctx context.Context, obj client.Object, opts ...cli
 func (c *interfering) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 	c.interfere()
 	return c.Client.Apply(ctx, obj, opts...)
+}
+
+// noDelete fails every delete.
+type noDelete struct{ client.Client }
+
+func (noDelete) Delete(context.Context, client.Object, ...client.DeleteOption) error {
+	return errors.New("refused")
 }
 
 // sameObject serves example.com/v0 with the objects of v1, as an API server

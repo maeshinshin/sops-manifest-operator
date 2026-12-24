@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -115,9 +116,13 @@ func (r *SopsManifestReconciler) reconcile(ctx context.Context, sm *sopsv1alpha1
 			return f
 		}
 	}
-	// Recorded before the first apply, so that the object is never without a record.
-	old := sm.Status.Target
-	if old == nil {
+	// Recorded before the apply, so that no object is ever without a record.
+	if old := sm.Status.Target; old == nil || *old != t.ref {
+		if old != nil && !slices.Contains(sm.Status.PreviousTargets, *old) {
+			sm.Status.PreviousTargets = append(sm.Status.PreviousTargets, *old)
+		}
+		sm.Status.PreviousTargets = slices.DeleteFunc(sm.Status.PreviousTargets,
+			func(ref sopsv1alpha1.TargetReference) bool { return ref == t.ref })
 		sm.Status.Target = &t.ref
 		if f := r.patchStatus(ctx, sm, stored); f != nil {
 			return f
@@ -126,14 +131,23 @@ func (r *SopsManifestReconciler) reconcile(ctx context.Context, sm *sopsv1alpha1
 	if err := r.write(ctx, sm, u, current); err != nil {
 		return apiFailure(err, t.resource, "applying")
 	}
-	// The old target goes only now that the new one is in place.
-	if old != nil && *old != t.ref {
-		if err := r.release(ctx, sm, *old, u.GetUID()); err != nil {
-			return apiFailure(err, r.resourceOf(*old), "releasing")
-		}
-	}
-	sm.Status.Target = &t.ref
-	return nil
+	// Old targets go only now that the current one is in place.
+	return r.releasePrevious(ctx, sm, u.GetUID(), "releasing")
+}
+
+// releasePrevious releases status.previousTargets and keeps those it could not.
+func (r *SopsManifestReconciler) releasePrevious(ctx context.Context, sm *sopsv1alpha1.SopsManifest,
+	applied types.UID, doing string) *failure {
+	var f *failure
+	sm.Status.PreviousTargets = slices.DeleteFunc(sm.Status.PreviousTargets,
+		func(ref sopsv1alpha1.TargetReference) bool {
+			err := r.release(ctx, sm, ref, applied)
+			if err != nil && f == nil {
+				f = apiFailure(err, r.resourceOf(ref), doing)
+			}
+			return err == nil
+		})
+	return f
 }
 
 // finalize removes the target of a SopsManifest that is being deleted. It does
@@ -149,7 +163,10 @@ func (r *SopsManifestReconciler) finalize(ctx context.Context, sm *sopsv1alpha1.
 				return apiFailure(err, r.resourceOf(*recorded), "deleting")
 			}
 		}
-		// The manifest may name an object that was applied and not recorded yet.
+		if f := r.releasePrevious(ctx, sm, "", "deleting"); f != nil {
+			return f
+		}
+		// The manifest may name an object that is not recorded yet.
 		// Forbidden means the operator could not have applied it.
 		if t, f := r.resolve(sm); f == nil && (recorded == nil || *recorded != t.ref) {
 			if err := r.release(ctx, sm, t.ref, ""); err != nil && !apierrors.IsForbidden(err) {

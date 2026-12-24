@@ -389,6 +389,32 @@ var _ = Describe("SopsManifest Webhook", func() {
 			denied(as.Update(ctx, m), `you need permission to delete configmaps "applied"`)
 		})
 
+		pending := func(m *sopsv1alpha1.SopsManifest, names ...string) *sopsv1alpha1.SopsManifest {
+			for _, name := range names {
+				m.Status.PreviousTargets = append(m.Status.PreviousTargets, *cmTarget(name))
+			}
+			Expect(k8sClient.Status().Update(ctx, m)).To(Succeed())
+			return m
+		}
+
+		It("needs delete on every previous target that is still held", func() {
+			grant(ns, keyRule(), cmRule(all, "new"), cmRule(all, "old"), cmRule(all, "older"))
+			m := pending(existing(configMap("old"), cmTarget("old")), "older", "oldest", "new")
+			retarget(m)
+			denied(as.Update(ctx, m), `you need permission to delete configmaps "oldest"`)
+			grant(ns, cmRule(verbs("delete"), "oldest"))
+			Expect(as.Update(ctx, m)).To(Succeed())
+		})
+
+		It("needs delete on previous targets when Retain becomes Delete", func() {
+			grant(ns, keyRule(), cmRule(all, "web"), cmRule(verbs("create", "patch"), "old"))
+			m := configMap("web")
+			m.Spec.DeletionPolicy = sopsv1alpha1.DeletionPolicyRetain
+			m = pending(existing(m, cmTarget("web")), "old")
+			m.Spec.DeletionPolicy = sopsv1alpha1.DeletionPolicyDelete
+			denied(as.Update(ctx, m), `you need permission to delete configmaps "old"`)
+		})
+
 		It("needs delete on the target when Retain becomes Delete", func() {
 			grant(ns, keyRule(), cmRule(verbs("create", "patch"), "web"))
 			m := configMap("web")
