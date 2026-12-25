@@ -1,0 +1,45 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests", "docker:pinDigests"],
+  "semanticCommits": "enabled",
+  "enabledManagers": ["gomod", "github-actions", "dockerfile"],
+  "timezone": "Asia/Tokyo",
+  "schedule": ["before 6am on monday"],
+  "prConcurrentLimit": 3,
+  "minimumReleaseAge": "3 days",
+  "minimumReleaseAgeBehaviour": "timestamp-optional",
+  "labels": ["dependencies"],
+  "postUpdateOptions": ["gomodTidy"],
+  "vulnerabilityAlerts": { "schedule": ["at any time"], "labels": ["security"] },
+  "packageRules": [
+    { "matchManagers": ["github-actions"], "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"], "groupName": "github actions" },
+    { "matchManagers": ["gomod"], "matchUpdateTypes": ["minor", "patch"], "groupName": "go modules" },
+    {
+      "description": "The Kubernetes libraries and controller-runtime move together",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["k8s.io/**", "!k8s.io/utils", "!k8s.io/klog/**", "!k8s.io/kube-openapi", "sigs.k8s.io/controller-runtime"],
+      "groupName": "kubernetes",
+      "separateMinorPatch": true
+    },
+    {
+      "description": "The go directive and the golang image must be the same version",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["golang"],
+      "rangeStrategy": "bump",
+      "groupName": "go",
+      "separateMinorPatch": true
+    },
+    { "matchManagers": ["dockerfile"], "matchPackageNames": ["docker.io/library/golang"], "groupName": "go", "separateMinorPatch": true },
+    {
+      "description": "Majors, and minors of Go and Kubernetes, wait for a tick on the dependency dashboard",
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    { "matchUpdateTypes": ["minor"], "matchDepTypes": ["golang"], "dependencyDashboardApproval": true },
+    {
+      "matchUpdateTypes": ["minor"],
+      "matchPackageNames": ["docker.io/library/golang", "k8s.io/**", "sigs.k8s.io/controller-runtime"],
+      "dependencyDashboardApproval": true
+    }
+  ]
+}

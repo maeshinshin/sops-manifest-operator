@@ -1,5 +1,5 @@
 # Build the manager binary
-# golang 1.26.12, the go directive of go.mod
+# The version of golang is the go directive of go.mod
 FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS builder
 ARG TARGETOS
 ARG TARGETARCH
