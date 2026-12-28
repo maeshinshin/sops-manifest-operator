@@ -57,7 +57,7 @@ cert-manager issues the certificate of the validating webhook.
 
 ```sh
 helm install sops-manifest-operator \
-  oci://ghcr.io/maeshinshin/charts/sops-manifest-operator --version 0.1.0 \
+  oci://ghcr.io/maeshinshin/charts/sops-manifest-operator --version 0.2.0 \
   --namespace sops-manifest-operator-system --create-namespace
 ```
 
@@ -70,10 +70,10 @@ The image and the chart are signed with [cosign](https://github.com/sigstore/cos
 
 ```sh
 for ref in \
-  ghcr.io/maeshinshin/sops-manifest-operator:v0.1.0 \
-  ghcr.io/maeshinshin/charts/sops-manifest-operator:0.1.0; do
+  ghcr.io/maeshinshin/sops-manifest-operator:v0.2.0 \
+  ghcr.io/maeshinshin/charts/sops-manifest-operator:0.2.0; do
   cosign verify "$ref" \
-    --certificate-identity https://github.com/maeshinshin/sops-manifest-operator/.github/workflows/release.yml@refs/tags/v0.1.0 \
+    --certificate-identity https://github.com/maeshinshin/sops-manifest-operator/.github/workflows/release.yml@refs/tags/v0.2.0 \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 done
 ```
@@ -319,7 +319,7 @@ The `HTTPRoute` at the top of this page needs the list above. Save it as
 
 ```sh
 helm upgrade sops-manifest-operator \
-  oci://ghcr.io/maeshinshin/charts/sops-manifest-operator --version 0.1.0 \
+  oci://ghcr.io/maeshinshin/charts/sops-manifest-operator --version 0.2.0 \
   --namespace sops-manifest-operator-system \
   --reset-then-reuse-values -f values.yaml
 ```

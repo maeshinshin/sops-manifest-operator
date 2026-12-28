@@ -3,8 +3,8 @@ name: sops-manifest-operator
 description: A Helm chart to distribute sops-manifest-operator
 type: application
 
-version: 0.1.0
-appVersion: "v0.1.0"
+version: 0.2.0
+appVersion: "v0.2.0"
 kubeVersion: ">=1.30.0-0"
 
 sources:

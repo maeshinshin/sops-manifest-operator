@@ -1,10 +1,13 @@
 # Changelog
 
-## Unreleased
+## v0.2.0
+
+Works with the values and the `SopsManifest`s of v0.1.0 as they are.
 
 - The chart value `keyNamespaces` (flag `--key-namespaces`) limits the namespaces that keys may come from. Empty, the default, means every namespace, as before.
 - An Event on the `SopsManifest` when its `Ready` condition changes status or reason. The manager needs `create` and `patch` on `events.k8s.io` Events.
 - The metric `sopsmanifest_ready`, with the labels `namespace`, `name` and `reason`.
+- go-jose and cel-go are updated to releases without known vulnerabilities.
 
 ## v0.1.0
 
