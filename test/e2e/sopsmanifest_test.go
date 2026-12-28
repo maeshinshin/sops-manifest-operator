@@ -70,6 +70,11 @@ func newIdentity() *age.X25519Identity {
 // applyKey writes the key Secret name with one identity per line.
 func applyKey(dir, name string, identities ...*age.X25519Identity) {
 	GinkgoHelper()
+	applyKeyIn(testNamespace, dir, name, identities...)
+}
+
+func applyKeyIn(namespace, dir, name string, identities ...*age.X25519Identity) {
+	GinkgoHelper()
 	var lines strings.Builder
 	for _, identity := range identities {
 		lines.WriteString(identity.String() + "\n")
@@ -77,7 +82,7 @@ func applyKey(dir, name string, identities ...*age.X25519Identity) {
 	secret, err := json.Marshal(map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Secret",
-		"metadata":   map[string]string{"name": name, "namespace": testNamespace},
+		"metadata":   map[string]string{"name": name, "namespace": namespace},
 		"stringData": map[string]string{"keys.txt": lines.String()},
 	})
 	Expect(err).NotTo(HaveOccurred())
@@ -90,6 +95,12 @@ func applyKey(dir, name string, identities ...*age.X25519Identity) {
 // writeManifest writes a SopsManifest around object, encrypted to identity.
 func writeManifest(dir, name, key string, identity *age.X25519Identity, object string) string {
 	GinkgoHelper()
+	return writeManifestIn(testNamespace, dir, name, "name: "+key, identity, object)
+}
+
+// writeManifestIn takes what keyRef holds besides the key.
+func writeManifestIn(namespace, dir, name, keyRef string, identity *age.X25519Identity, object string) string {
+	GinkgoHelper()
 	content := fmt.Sprintf(`apiVersion: sops.maeshin.dev/v1alpha1
 kind: SopsManifest
 metadata:
@@ -99,11 +110,11 @@ spec:
   decryption:
     age:
       keyRef:
-        name: %s
+        %s
         key: keys.txt
 manifest:
   %s
-`, name, testNamespace, key, strings.ReplaceAll(strings.TrimSpace(object), "\n", "\n  "))
+`, name, namespace, strings.ReplaceAll(keyRef, "\n", "\n        "), strings.ReplaceAll(strings.TrimSpace(object), "\n", "\n  "))
 	file := filepath.Join(dir, name+".yaml")
 	Expect(os.WriteFile(file, []byte(content), 0o600)).To(Succeed())
 	sops(dir, identity, "encrypt", "-i", file)
@@ -121,8 +132,13 @@ func apply(file string) {
 // expectReady waits until the current generation has this Ready status and reason.
 func expectReady(name, status, reason string) {
 	GinkgoHelper()
+	expectReadyIn(testNamespace, name, status, reason)
+}
+
+func expectReadyIn(namespace, name, status, reason string) {
+	GinkgoHelper()
 	Eventually(func(g Gomega) {
-		out, err := kubectl("get", "sopsmanifest", name, "-n", testNamespace, "-o",
+		out, err := kubectl("get", "sopsmanifest", name, "-n", namespace, "-o",
 			`jsonpath={.metadata.generation} {.status.observedGeneration} `+
 				`{.status.conditions[?(@.type=="Ready")].status} {.status.conditions[?(@.type=="Ready")].reason}`)
 		g.Expect(err).NotTo(HaveOccurred())

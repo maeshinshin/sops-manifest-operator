@@ -467,6 +467,74 @@ var _ = Describe("SopsManifest Webhook", func() {
 		})
 	})
 
+	Context("with key namespaces", func() {
+		// narrow sets the setting for the webhook server of this suite.
+		narrow := func(namespaces ...string) {
+			validator.KeyNamespaces = namespaces
+			DeferCleanup(func() { validator.KeyNamespaces = nil })
+		}
+		elsewhere := func(m *sopsv1alpha1.SopsManifest) *sopsv1alpha1.SopsManifest {
+			namespace := "other"
+			m.Spec.Decryption.Age.KeyRef.Namespace = &namespace
+			return m
+		}
+		const refusal = "--key-namespaces (chart value keyNamespaces) does not list namespace "
+
+		It("refuses on create a key outside of them", func() {
+			narrow("sops-system")
+			denied(k8sClient.Create(ctx, elsewhere(configMap("a"))), refusal+`"other"`)
+		})
+
+		It("counts an omitted namespace as that of the SopsManifest", func() {
+			narrow("sops-system")
+			denied(k8sClient.Create(ctx, configMap("a")), refusal+fmt.Sprintf("%q", ns))
+			narrow(ns)
+			Expect(k8sClient.Create(ctx, configMap("a"))).To(Succeed())
+		})
+
+		It("refuses a passphrase Secret outside of them", func() {
+			narrow(ns)
+			other := "other"
+			m := configMap("a")
+			name := m.Spec.Decryption.Age.KeyRef.Name
+			m.Spec.Decryption = sopsv1alpha1.DecryptionSource{PGP: &sopsv1alpha1.PGPSource{
+				KeyRef:        sopsv1alpha1.SecretKeySelector{Name: name, Key: "key.asc"},
+				PassphraseRef: &sopsv1alpha1.SecretKeySelector{Namespace: &other, Name: name, Key: "passphrase"},
+			}}
+			denied(k8sClient.Create(ctx, m), refusal+`"other"`)
+		})
+
+		It("admits a switch to Retain while the key is forbidden", func() {
+			m := existing(elsewhere(configMap("a")), nil)
+			narrow("sops-system")
+			m.Spec.DeletionPolicy = sopsv1alpha1.DeletionPolicyRetain
+			Expect(k8sClient.Update(ctx, m)).To(Succeed())
+		})
+
+		It("refuses an update that changes spec.decryption to a forbidden key", func() {
+			m := existing(elsewhere(configMap("a")), nil)
+			narrow("sops-system")
+			m.Spec.Decryption.Age.KeyRef.Name = "another"
+			denied(k8sClient.Update(ctx, m), refusal+`"other"`)
+		})
+
+		It("never blocks writes that leave spec alone, nor the deletion", func() {
+			m := elsewhere(configMap("a"))
+			m.Finalizers = []string{"sops.maeshin.dev/target"}
+			existing(m, nil)
+			narrow("sops-system")
+			m.Labels = map[string]string{"a": "b"}
+			Expect(k8sClient.Update(ctx, m)).To(Succeed())
+			m.Status.ObservedGeneration = 1
+			Expect(k8sClient.Status().Update(ctx, m)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			m.Finalizers = nil
+			Expect(k8sClient.Update(ctx, m)).To(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(MatchError(ContainSubstring("not found")))
+		})
+	})
+
 	Context("on delete", func() {
 		It("always admits", func() {
 			m := existing(configMap("web"), cmTarget("web"))

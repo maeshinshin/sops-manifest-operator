@@ -18,6 +18,8 @@ package v1alpha1
 
 import (
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -196,6 +198,16 @@ type SopsManifest struct {
 	// status defines the observed state of SopsManifest
 	// +optional
 	Status SopsManifestStatus `json:"status,omitzero"`
+}
+
+// RefusedKey says why the Secret ref is outside keyNamespaces, the setting of the
+// operator, or returns "" if it may be read. No keyNamespaces means every namespace.
+func RefusedKey(ref types.NamespacedName, keyNamespaces []string) string {
+	if len(keyNamespaces) == 0 || slices.Contains(keyNamespaces, ref.Namespace) {
+		return ""
+	}
+	return fmt.Sprintf("the key Secret %s is not read: the operator's setting --key-namespaces "+
+		"(chart value keyNamespaces) does not list namespace %q", ref, ref.Namespace)
 }
 
 // KeyRefs lists the Secrets this SopsManifest reads.

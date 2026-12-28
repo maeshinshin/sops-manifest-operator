@@ -37,10 +37,11 @@ import (
 )
 
 // SetupSopsManifestWebhookWithManager registers the webhook for SopsManifest in the manager.
-func SetupSopsManifestWebhookWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewWebhookManagedBy(mgr, &sopsv1alpha1.SopsManifest{}).
-		WithValidator(&SopsManifestCustomValidator{Client: mgr.GetClient(), Mapper: mgr.GetRESTMapper()}).
-		Complete()
+func SetupSopsManifestWebhookWithManager(mgr ctrl.Manager,
+	keyNamespaces []string) (*SopsManifestCustomValidator, error) {
+	v := &SopsManifestCustomValidator{Client: mgr.GetClient(), Mapper: mgr.GetRESTMapper(),
+		KeyNamespaces: keyNamespaces}
+	return v, ctrl.NewWebhookManagedBy(mgr, &sopsv1alpha1.SopsManifest{}).WithValidator(v).Complete()
 }
 
 // +kubebuilder:rbac:groups=authorization.k8s.io,resources=subjectaccessreviews,verbs=create
@@ -54,10 +55,15 @@ type SopsManifestCustomValidator struct {
 	// Client creates the SubjectAccessReviews.
 	Client client.Client
 	Mapper meta.RESTMapper
+	// KeyNamespaces are the namespaces key Secrets may be in. Empty means all.
+	KeyNamespaces []string
 }
 
 // ValidateCreate checks the author's rights on the key Secrets and the target.
 func (v *SopsManifestCustomValidator) ValidateCreate(ctx context.Context, obj *sopsv1alpha1.SopsManifest) (admission.Warnings, error) {
+	if err := v.checkKeyNamespaces(obj); err != nil {
+		return nil, err
+	}
 	return nil, v.authorize(ctx, nil, obj)
 }
 
@@ -69,12 +75,29 @@ func (v *SopsManifestCustomValidator) ValidateUpdate(ctx context.Context, oldObj
 		sameJSON(oldObj.Sops.Raw, newObj.Sops.Raw) {
 		return nil, nil
 	}
+	// Only changed key references: a narrowed setting must not stop other writes, such as a
+	// switch to Retain before a deletion. The controller reads no forbidden key anyway.
+	if !equality.Semantic.DeepEqual(oldObj.Spec.Decryption, newObj.Spec.Decryption) {
+		if err := v.checkKeyNamespaces(newObj); err != nil {
+			return nil, err
+		}
+	}
 	return nil, v.authorize(ctx, oldObj, newObj)
 }
 
 // ValidateDelete admits every deletion: the webhook is not registered for it.
 func (v *SopsManifestCustomValidator) ValidateDelete(context.Context, *sopsv1alpha1.SopsManifest) (admission.Warnings, error) {
 	return nil, nil
+}
+
+// checkKeyNamespaces refuses a key Secret outside the setting of the operator.
+func (v *SopsManifestCustomValidator) checkKeyNamespaces(obj *sopsv1alpha1.SopsManifest) error {
+	for _, ref := range obj.KeyRefs() {
+		if refusal := sopsv1alpha1.RefusedKey(ref, v.KeyNamespaces); refusal != "" {
+			return errors.New(refusal)
+		}
+	}
+	return nil
 }
 
 // authorize reviews every right obj needs. oldObj is nil on create.

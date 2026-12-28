@@ -1,0 +1,40 @@
+{{- /* Not generated: the right to read key Secrets in the namespaces of keyNamespaces. */}}
+{{- range .Values.keyNamespaces | default list | uniq }}
+{{- if not . }}
+{{- fail "keyNamespaces has a blank entry" }}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+    app.kubernetes.io/name: {{ include "sops-manifest-operator.name" $ }}
+    helm.sh/chart: {{ $.Chart.Name }}-{{ $.Chart.Version | replace "+" "_" }}
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+  name: {{ include "sops-manifest-operator.resourceName" (dict "suffix" "key-reader" "context" $) }}
+  namespace: {{ . | quote }}
+rules:
+- apiGroups: [""]
+  resources: [secrets]
+  verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+    app.kubernetes.io/name: {{ include "sops-manifest-operator.name" $ }}
+    helm.sh/chart: {{ $.Chart.Name }}-{{ $.Chart.Version | replace "+" "_" }}
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+  name: {{ include "sops-manifest-operator.resourceName" (dict "suffix" "key-reader" "context" $) }}
+  namespace: {{ . | quote }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "sops-manifest-operator.resourceName" (dict "suffix" "key-reader" "context" $) }}
+subjects:
+- kind: ServiceAccount
+  name: {{ include "sops-manifest-operator.serviceAccountName" $ }}
+  namespace: {{ $.Release.Namespace }}
+{{- end }}

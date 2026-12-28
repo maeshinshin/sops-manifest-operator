@@ -59,6 +59,28 @@ jobs:
           test "$(render --set-json "allowedResources=${added}")" = "[${secrets},${routes}]"$'\n'"${binding}"
           test -z "$(render --set-json 'allowedResources=[]')"
 
+          # keyNamespaces moves the right to read key Secrets from the ClusterRole into those namespaces.
+          chart() { helm template sops-manifest-operator ./dist/chart --set-json 'allowedResources=[]' "$@"; }
+          # The kinds and namespaces of the roles that reach Secrets.
+          readers() {
+            yq -o=json -I=0 'select((.kind == "Role" or .kind == "ClusterRole") and ([.rules[].resources[]] | contains(["secrets"])))
+              | [.kind, .metadata.namespace // "", .rules[] | select(.resources[] == "secrets") | .verbs]' | grep '^\["'
+          }
+          flag() { yq 'select(.kind == "Deployment") | .spec.template.spec.containers[0].args[] | select(. == "--key-namespaces=*")'; }
+          out=$(chart)
+          test "$(readers <<<"$out")" = '["ClusterRole","",["get","list","watch"]]'
+          test -z "$(flag <<<"$out")"
+          out=$(chart --set-json 'keyNamespaces=["sops-system","keys","keys"]')
+          role='["get","list","watch"]]'
+          test "$(readers <<<"$out")" = '["Role","sops-system",'"${role}"$'\n''["Role","keys",'"${role}"
+          test "$(flag <<<"$out")" = --key-namespaces=sops-system,keys,keys
+          bindings=$(yq 'select(.kind == "RoleBinding" and .metadata.name == "sops-manifest-operator-key-reader")
+            | .metadata.namespace + " " + .roleRef.name + " " + .subjects[0].namespace + "/" + .subjects[0].name' <<<"$out" | grep -v '^---$')
+          subject='sops-manifest-operator-key-reader default/sops-manifest-operator-controller-manager'
+          test "$bindings" = "sops-system ${subject}"$'\n'"keys ${subject}"
+          # A blank entry must not be read as every namespace.
+          if chart --set-json 'keyNamespaces=[""]' >/dev/null 2>&1; then exit 1; fi
+
           # The manager serves metrics with the certificate exactly when the chart renders it.
           path=/tmp/k8s-metrics-server/metrics-certs
           rendered=0

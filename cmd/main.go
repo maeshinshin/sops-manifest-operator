@@ -63,6 +63,7 @@ func main() {
 	var probeAddr string
 	var secureMetrics bool
 	var enableHTTP2 bool
+	var keyNamespacesFlag string
 	var tlsOpts []func(*tls.Config)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
@@ -81,11 +82,19 @@ func main() {
 	flag.StringVar(&metricsCertKey, "metrics-cert-key", "tls.key", "The name of the metrics server key file.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
+	flag.StringVar(&keyNamespacesFlag, "key-namespaces", "",
+		"Comma-separated namespaces that key Secrets may be read from. Empty means every namespace.")
 	opts := zap.Options{}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	keyNamespaces, err := controller.ParseKeyNamespaces(keyNamespacesFlag)
+	if err != nil {
+		setupLog.Error(err, "Invalid flag")
+		os.Exit(1)
+	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
@@ -156,7 +165,7 @@ func main() {
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                 scheme,
-		Cache:                  cache.Options{ByObject: controller.CacheByObject()},
+		Cache:                  cache.Options{ByObject: controller.CacheByObject(keyNamespaces)},
 		Metrics:                metricsServerOptions,
 		WebhookServer:          webhookServer,
 		HealthProbeBindAddress: probeAddr,
@@ -180,14 +189,15 @@ func main() {
 	}
 
 	if err := (&controller.SopsManifestReconciler{
-		Client: mgr.GetClient(),
+		Client:        mgr.GetClient(),
+		KeyNamespaces: keyNamespaces,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "sopsmanifest")
 		os.Exit(1)
 	}
 	// nolint:goconst
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
-		if err := webhookv1alpha1.SetupSopsManifestWebhookWithManager(mgr); err != nil {
+		if _, err := webhookv1alpha1.SetupSopsManifestWebhookWithManager(mgr, keyNamespaces); err != nil {
 			setupLog.Error(err, "Failed to create webhook", "webhook", "SopsManifest")
 			os.Exit(1)
 		}

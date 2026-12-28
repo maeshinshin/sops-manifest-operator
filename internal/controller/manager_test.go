@@ -46,18 +46,18 @@ import (
 
 // startManager runs the controller the way main does, watching one namespace.
 // Its back-off is longer than any spec, so that only a watch can recover.
-func startManager(namespace string) *SopsManifestReconciler {
+func startManager(namespace string, keyNamespaces ...string) *SopsManifestReconciler {
 	GinkgoHelper()
 	skip := true
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:  k8sClient.Scheme(),
 		Metrics: metricsserver.Options{BindAddress: "0"},
 		Cache: cache.Options{DefaultNamespaces: map[string]cache.Config{namespace: {}},
-			ByObject: CacheByObject()},
+			ByObject: CacheByObject(keyNamespaces)},
 		Controller: config.Controller{SkipNameValidation: &skip},
 	})
 	Expect(err).NotTo(HaveOccurred())
-	r := &SopsManifestReconciler{Client: mgr.GetClient(),
+	r := &SopsManifestReconciler{Client: mgr.GetClient(), KeyNamespaces: keyNamespaces,
 		rateLimiter: workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](time.Hour, time.Hour)}
 	Expect(r.SetupWithManager(mgr)).To(Succeed())
 	running, stop := context.WithCancel(ctx)

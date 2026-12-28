@@ -317,6 +317,8 @@ var _ = Describe("Manager", Ordered, func() {
 	})
 
 	sopsManifestSpecs()
+	// Last: it narrows the install.
+	keyNamespaceSpecs()
 })
 
 // serviceAccountToken returns a token for the specified service account in the given namespace.

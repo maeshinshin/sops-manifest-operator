@@ -144,6 +144,7 @@ docker-buildx: ## Build and push docker image for the manager for cross-platform
 .PHONY: chart
 chart: ## Refresh the generated parts of the Helm chart from config/.
 	$(KUBEBUILDER) edit --plugins=helm/v2-alpha
+	git apply hack/chart.patch # what keyNamespaces changes in generated templates
 
 .PHONY: notices
 notices: ## Regenerate THIRD-PARTY-NOTICES from the modules linked into the manager.

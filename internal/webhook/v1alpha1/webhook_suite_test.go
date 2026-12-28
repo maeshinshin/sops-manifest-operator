@@ -53,6 +53,7 @@ var (
 	k8sClient client.Client
 	cfg       *rest.Config
 	testEnv   *envtest.Environment
+	validator *SopsManifestCustomValidator
 )
 
 func TestAPIs(t *testing.T) {
@@ -114,7 +115,7 @@ var _ = BeforeSuite(func() {
 	})
 	Expect(err).NotTo(HaveOccurred())
 
-	err = SetupSopsManifestWebhookWithManager(mgr)
+	validator, err = SetupSopsManifestWebhookWithManager(mgr, nil)
 	Expect(err).NotTo(HaveOccurred())
 
 	// +kubebuilder:scaffold:webhook

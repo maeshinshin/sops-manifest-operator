@@ -10,6 +10,7 @@ metadata:
 {{- end }}
   name: {{ include "sops-manifest-operator.resourceName" (dict "suffix" "manager-role" "context" $) }}
 rules:
+{{- if not .Values.keyNamespaces }}
 - apiGroups:
   - ""
   resources:
@@ -18,6 +19,7 @@ rules:
   - get
   - list
   - watch
+{{- end }}
 - apiGroups:
   - authorization.k8s.io
   resources:

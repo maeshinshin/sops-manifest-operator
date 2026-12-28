@@ -56,6 +56,8 @@ type SopsManifestReconciler struct {
 	// Direct reads SopsManifests and Secrets and reads and writes targets, never
 	// through a cache. SetupWithManager makes one if it is nil.
 	Direct client.Client
+	// KeyNamespaces are the namespaces key Secrets may be read from. Empty means all.
+	KeyNamespaces []string
 
 	rateLimiter workqueue.TypedRateLimiter[reconcile.Request] // set by SetupWithManager if nil; tests slow it down
 }
@@ -232,6 +234,10 @@ func (r *SopsManifestReconciler) loadKeys(ctx context.Context,
 		if selector.Namespace != nil {
 			name.Namespace = *selector.Namespace
 		}
+		if refusal := sopsv1alpha1.RefusedKey(name, r.KeyNamespaces); refusal != "" {
+			f = fail(sopsv1alpha1.ReasonKeyUnavailable, refusal)
+			return nil
+		}
 		secret := &corev1.Secret{}
 		if err := r.Direct.Get(ctx, name, secret); err != nil {
 			f = fail(sopsv1alpha1.ReasonKeyUnavailable, "the key Secret "+name.String()+" cannot be read")
@@ -257,15 +263,24 @@ func (r *SopsManifestReconciler) loadKeys(ctx context.Context,
 
 // CacheByObject is the cache setting the controller needs from its manager. The
 // annotations of a Secret may repeat its data, as the one of kubectl apply does.
-func CacheByObject() map[client.Object]cache.ByObject {
-	// The one setting for Secrets also covers the metadata-only informer.
-	return map[client.Object]cache.ByObject{&corev1.Secret{}: {Transform: func(obj any) (any, error) {
+// With keyNamespaces, only their Secrets are watched.
+func CacheByObject(keyNamespaces []string) map[client.Object]cache.ByObject {
+	secrets := cache.ByObject{Transform: func(obj any) (any, error) {
 		if m, err := meta.Accessor(obj); err == nil {
 			m.SetAnnotations(nil)
 			m.SetManagedFields(nil)
 		}
 		return obj, nil
-	}}}
+	}}
+	// An empty map would not mean the same as nil, which follows the default.
+	if len(keyNamespaces) > 0 {
+		secrets.Namespaces = map[string]cache.Config{}
+		for _, namespace := range keyNamespaces {
+			secrets.Namespaces[namespace] = cache.Config{}
+		}
+	}
+	// The one setting for Secrets also covers the metadata-only informer.
+	return map[client.Object]cache.ByObject{&corev1.Secret{}: secrets}
 }
 
 // SetupWithManager sets up the controller with the Manager.

@@ -1,0 +1,5 @@
+keyNamespaces: [sopsmanifest-keys]
+# No secrets: the operator then has no right on Secrets outside of keyNamespaces.
+allowedResources:
+  - apiGroups: [""]
+    resources: [configmaps]

@@ -117,6 +117,15 @@ rbac:
     ##
     enabled: false
 
+## Namespaces that keyRef and passphraseRef may name. An empty list means every
+## namespace. With entries, the operator gets the right to read Secrets for keys
+## in those namespaces only, through a Role in each, so they must exist.
+## allowedResources below still grants get on the Secrets of every namespace
+## while it lists secrets.
+##
+keyNamespaces: []
+# keyNamespaces: [sops-system]
+
 ## Kinds the operator may apply. The chart grants get, create, patch and delete
 ## on them in the whole cluster to the operator's ServiceAccount; a SopsManifest
 ## of any other kind is not applied. An empty list grants nothing.

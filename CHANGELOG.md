@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The chart value `keyNamespaces` (flag `--key-namespaces`) limits the namespaces that keys may come from. Empty, the default, means every namespace, as before.
+
 ## v0.1.0
 
 First release.

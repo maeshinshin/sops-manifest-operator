@@ -1,0 +1,34 @@
+diff --git a/dist/chart/templates/manager/manager.yaml b/dist/chart/templates/manager/manager.yaml
+index 4b84e3f..a2121ec 100644
+--- a/dist/chart/templates/manager/manager.yaml
++++ b/dist/chart/templates/manager/manager.yaml
+@@ -84,6 +84,9 @@ spec:
+         - --metrics-bind-address=0
+         {{- end }}
+         - --health-probe-bind-address=:8081
++        {{- with .Values.keyNamespaces }}
++        - --key-namespaces={{ join "," . }}
++        {{- end }}
+         {{- range .Values.manager.args }}
+         - {{ . }}
+         {{- end }}
+diff --git a/dist/chart/templates/rbac/manager-role.yaml b/dist/chart/templates/rbac/manager-role.yaml
+index 5e5f399..e0f6466 100644
+--- a/dist/chart/templates/rbac/manager-role.yaml
++++ b/dist/chart/templates/rbac/manager-role.yaml
+@@ -10,6 +10,7 @@ metadata:
+ {{- end }}
+   name: {{ include "sops-manifest-operator.resourceName" (dict "suffix" "manager-role" "context" $) }}
+ rules:
++{{- if not .Values.keyNamespaces }}
+ - apiGroups:
+   - ""
+   resources:
+@@ -18,6 +19,7 @@ rules:
+   - get
+   - list
+   - watch
++{{- end }}
+ - apiGroups:
+   - authorization.k8s.io
+   resources:

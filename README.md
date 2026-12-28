@@ -207,7 +207,8 @@ spec:
 
 Set exactly one of `age` and `pgp`. A `keyRef` or `passphraseRef` has `name`,
 `key` and an optional `namespace`, which defaults to that of the
-`SopsManifest`.
+`SopsManifest`. The operator may be limited in which namespaces it takes keys
+from: see [Key namespaces](#key-namespaces).
 
 ## Behaviour
 
@@ -334,18 +335,50 @@ targets, and they stay in deletion.
 gets hold of its ServiceAccount can do. Kinds that run code or grant rights
 (Deployments, Pods, RoleBindings and the like) widen it the most.
 
-Independently of this list, the operator reads Secrets in every namespace to
-fetch keys, and its leader election Role covers Leases and Events in its own
-namespace.
+Independently of this list, the operator reads Secrets to fetch keys, in every
+namespace unless [`keyNamespaces`](#key-namespaces) is set, and its leader
+election Role covers Leases and Events in its own namespace.
 
 Admission policies still apply, since everything goes through the API server.
+
+### Key namespaces
+
+By default a `keyRef` or `passphraseRef` may name a Secret in any namespace. The
+chart value `keyNamespaces` (the manager's `--key-namespaces`, comma-separated)
+limits that:
+
+```yaml
+keyNamespaces: [sops-system]
+```
+
+- An omitted `namespace` means that of the `SopsManifest`, which then has to be
+  in the list.
+- The chart replaces the right to read every Secret for keys with a Role in each
+  listed namespace, so those namespaces must exist and stay. The operator
+  watches Secrets in them only.
+- If a listed namespace is deleted, the running manager stays up, but after its
+  next restart it cannot watch the Secrets there: it reconciles nothing, gives
+  up after two minutes and restarts, again and again. The webhook answers only
+  in between those restarts, so creating or changing any `SopsManifest` fails
+  part of the time, for longer as Kubernetes delays the restarts. To get out,
+  take the namespace off the list, or create it again, and run `helm upgrade`.
+- A reference elsewhere is refused on create and on a change of
+  `spec.decryption`. An existing `SopsManifest` with one gets `KeyUnavailable`.
+  It can still be deleted together with its target, or be switched to `Retain`
+  first to keep the target.
+- **This does not take away what `allowedResources` grants.** While it lists
+  `secrets`, as it does by default, the operator may still `get` any Secret, and
+  may write them. Leave `secrets` out for RBAC without a cluster-wide rule on
+  Secrets.
+
+The kustomize install keeps the cluster-wide rule; only the flag applies there.
 
 ## Status reasons
 
 | Reason | Meaning |
 |---|---|
 | `Applied` | `Ready=True`. |
-| `KeyUnavailable` | A key Secret or its key is missing, or the key material cannot be used. |
+| `KeyUnavailable` | A key Secret or its key is missing, the key material cannot be used, or the Secret is outside [the key namespaces](#key-namespaces). |
 | `DecryptFailed` | No key opens the file, or a value was edited, moved or left in plaintext. |
 | `InvalidManifest` | The result is not a usable manifest: missing name, other namespace, a value still encrypted, a controller owner reference, the Argo CD tracking annotation. |
 | `NotPermitted` | The API server forbids it: usually the kind is not in `allowedResources`. |
