@@ -204,6 +204,11 @@ func sopsManifestSpecs() {
 			apply(writeManifest(dir, "secret", "age-key", identity, secretObject("secret")))
 			expectReady("secret", "True", "Applied")
 			expectSecretValue("secret", "password", "example-password")
+			By("seeing the Event, which the operator's RBAC has to allow")
+			Eventually(func() (string, error) {
+				return kubectl("get", "events.events.k8s.io", "-n", testNamespace,
+					"-o", `jsonpath={range .items[*]}{.regarding.name} {.reason}{"\n"}{end}`)
+			}).Should(ContainSubstring("secret Applied"))
 		})
 
 		It("applies a custom resource with encrypted hostnames", func() {

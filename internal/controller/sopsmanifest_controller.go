@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -58,6 +59,8 @@ type SopsManifestReconciler struct {
 	Direct client.Client
 	// KeyNamespaces are the namespaces key Secrets may be read from. Empty means all.
 	KeyNamespaces []string
+	// Recorder reports changes of the Ready condition. SetupWithManager makes one if it is nil.
+	Recorder events.EventRecorder
 
 	rateLimiter workqueue.TypedRateLimiter[reconcile.Request] // set by SetupWithManager if nil; tests slow it down
 }
@@ -77,6 +80,7 @@ func (r *SopsManifestReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, errors.New(apiFailure(err, sopsManifests, "reading").message)
 	}
 	stored := sm.Status.DeepCopy()
+	before := meta.FindStatusCondition(stored.Conditions, sopsv1alpha1.ConditionReady)
 	generation := sm.Generation
 
 	var f *failure
@@ -86,7 +90,10 @@ func (r *SopsManifestReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, nil
 	}
 	setReady(sm, generation, f)
-	if statusFailure := r.patchStatus(ctx, sm, stored); f == nil {
+	// Reported once it is stored, so that a failed write does not repeat the Event.
+	if statusFailure := r.patchStatus(ctx, sm, stored); statusFailure == nil {
+		r.report(sm, before)
+	} else if f == nil {
 		f = statusFailure
 	}
 	if f != nil {
@@ -306,6 +313,9 @@ func (r *SopsManifestReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		})
 	if err != nil {
 		return err
+	}
+	if r.Recorder == nil {
+		r.Recorder = mgr.GetEventRecorder("sops-manifest-operator")
 	}
 	if r.rateLimiter == nil {
 		// The default waits up to 1000 seconds: a failure must not outlast a resync.

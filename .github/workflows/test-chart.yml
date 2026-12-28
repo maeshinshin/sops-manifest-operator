@@ -59,6 +59,12 @@ jobs:
           test "$(render --set-json "allowedResources=${added}")" = "[${secrets},${routes}]"$'\n'"${binding}"
           test -z "$(render --set-json 'allowedResources=[]')"
 
+          # The manager records Events through events.k8s.io.
+          events=$(helm template sops-manifest-operator ./dist/chart |
+            yq -o=json -I=0 'select(.metadata.name == "sops-manifest-operator-manager-role")
+              | .rules[] | select(.apiGroups[] == "events.k8s.io")')
+          test "$events" = '{"apiGroups":["events.k8s.io"],"resources":["events"],"verbs":["create","patch"]}'
+
           # keyNamespaces moves the right to read key Secrets from the ClusterRole into those namespaces.
           chart() { helm template sops-manifest-operator ./dist/chart --set-json 'allowedResources=[]' "$@"; }
           # The kinds and namespaces of the roles that reach Secrets.

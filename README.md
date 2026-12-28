@@ -388,6 +388,16 @@ The kustomize install keeps the cluster-wide rule; only the flag applies there.
 Messages name the reason and at most a field path. Text from the API server is
 left out, because it can quote decrypted values.
 
+## Events and metrics
+
+The operator records an Event on a `SopsManifest` when its `Ready` condition
+changes status or reason: `Warning` for a failure, `Normal` for `Applied`. The
+text is the message of the condition.
+
+```sh
+kubectl describe sopsmanifest <name> -n <namespace>
+```
+
 ## Uninstall
 
 Delete the `SopsManifest`s first, while the operator is running. This deletes

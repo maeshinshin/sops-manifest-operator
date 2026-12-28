@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The chart value `keyNamespaces` (flag `--key-namespaces`) limits the namespaces that keys may come from. Empty, the default, means every namespace, as before.
+- An Event on the `SopsManifest` when its `Ready` condition changes status or reason. The manager needs `create` and `patch` on `events.k8s.io` Events.
 
 ## v0.1.0
 
