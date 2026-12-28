@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
@@ -195,6 +196,7 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "sopsmanifest")
 		os.Exit(1)
 	}
+	metrics.Registry.MustRegister(controller.NewReadyCollector(mgr.GetClient()))
 	// nolint:goconst
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
 		if _, err := webhookv1alpha1.SetupSopsManifestWebhookWithManager(mgr, keyNamespaces); err != nil {

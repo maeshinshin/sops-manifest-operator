@@ -398,6 +398,24 @@ text is the message of the condition.
 kubectl describe sopsmanifest <name> -n <namespace>
 ```
 
+The metrics endpoint has the gauge `sopsmanifest_ready`, one series for each
+`SopsManifest`, with the labels `namespace`, `name` and `reason`. It is `1` when
+`Ready` is `True` and `0` otherwise. `reason` is empty until the first
+reconcile.
+
+The chart's `ServiceMonitor` (`prometheus.enabled`) does not set `honorLabels`.
+Prometheus therefore stores the namespace of the `SopsManifest` as
+`exported_namespace`, and `namespace` is that of the operator. An alert, for
+example on one that stays not ready:
+
+```yaml
+- alert: SopsManifestNotReady
+  expr: sopsmanifest_ready == 0
+  for: 15m
+  annotations:
+    summary: "SopsManifest {{ $labels.exported_namespace }}/{{ $labels.name }}: {{ $labels.reason }}"
+```
+
 ## Uninstall
 
 Delete the `SopsManifest`s first, while the operator is running. This deletes
